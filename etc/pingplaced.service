@@ -1,0 +1,26 @@
+[Unit]
+Description=pingplace: ICMPv6 echo to pixel daemon
+After=network.target
+
+[Service]
+Environment=PREFIX=2620:c5:d000:a003:e000::
+# Make the whole /68 local, so the kernel accepts and answers pings to it.
+ExecStartPre=+/usr/sbin/ip -6 route replace local ${PREFIX}/68 dev lo
+ExecStart=/usr/local/lib/pingplace/pingplaced /var/lib/pingplace/canvas.bmp ${PREFIX}
+ExecStopPost=+-/usr/sbin/ip -6 route del local ${PREFIX}/68 dev lo
+Restart=always
+RestartSec=1
+
+User=pingplace
+StateDirectory=pingplace
+# NET_RAW: the socket. NET_ADMIN: its big receive buffer. Dropped once open.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
