@@ -13,26 +13,29 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
 </head>
 <body>
 <h1>pingplace</h1>
-<p>A 4096×4096 canvas that anyone can draw on by pinging IPv6 addresses.</p>
+<nav><a href="https://dreamstation.systems/personal/">Main site</a> ⁂ <a href="https://github.com/robinpie/pingplace">Code</a></nav>
+<p>Draw with ICMPv6 on a 4096x4096 canvas</p>
 <a href="/canvas.webp"><img src="/canvas.webp" width="4096" height="4096" alt="The current canvas"></a>
+<p>(click to expand)</p>
 
 <h2>How to draw</h2>
-<p>Every pixel in every colour has its own addresses. Ping one to set that pixel:</p>
+<p>Every possible pixel in every possible color has its own address. Ping it to set that pixel:</p>
 <pre>2620:c5:d000:a003:e<b class="x">XXX</b>:<b class="y">YYY</b><b class="c">R:RGGB:B</b>000</pre>
 <ul>
-<li><b class="x">XXX</b>: distance from the left edge, <code>000</code> to <code>fff</code></li>
-<li><b class="y">YYY</b>: distance from the top edge, <code>000</code> to <code>fff</code></li>
-<li><b class="c">RRGGBB</b>: the colour, as in HTML</li>
-<li>The last three digits are ignored for now</li>
+<li><b class="x">XXX</b>: horizontal distance from the left edge in hex</li>
+<li><b class="y">YYY</b>: vertical distance from the top edge in hex</li>
+<li><b class="c">RRGGBB</b>: color (hex triplet style)</li>
+<li>(the last three digits are currently ignored — feel free to <a href="mailto:robin@dreamstation.systems">email me a suggestion</a> on what to do with them)</li>
 </ul>
-<p>All of these are hexadecimal. For example, this puts an orange (<code>ff8800</code>) pixel
-in the middle, at x = <code>800</code>, y = <code>800</code>:</p>
+<p>For example, to put an orange pixel in the middle:</p>
 <pre>ping -6 -c 1 2620:c5:d000:a003:e<b class="x">800</b>:<b class="y">800</b><b class="c">f:f880:0</b>000</pre>
-<p>Reload the page to see it. You need IPv6 to draw, but not to look.</p>
+<p>hex 800 = dec 2048, so it goes in the middle. ff8800 = orange.</p>
+<p>This viewer is hosted dual‐stack so IPv4 users can view, but you need IPv6 to draw.</p>
+<p>This has no rate‐limiting or anything like that yet. <strong>Botting and such is absolutely welcome and encouraged</strong>, given that you please send pings at a reasonable speed (100 per second is fine), and don’t draw egregiously offensive or illegal content.</p>
 
 <h2>Why?</h2>
-<p>Position and colour for 16.8 million pixels in 16.8 million colours take 48 bits, so this
-uses 2<sup>60</sup> addresses, counting the ignored digits. That is one sixteenth of a single
-/64, the size of an ordinary IPv6 subnet, and there are 2<sup>64</sup> of those.</p>
+<p>IPv6 is massive enough for silly experiments like this. This service is only using a sixteenth of a single /64, and there are quintillions of those.</p>
+<hr>
+<footer><aside lang="en">I’m an IT student graduating in <time datetime="2027-05">May 2027</time> and I’m looking for work. <a href="https://dreamstation.systems/resume.html">Résumé</a></aside>
 </body>
 </html>
