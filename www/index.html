@@ -84,6 +84,7 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
 <p class="green">You are connected over IPv6!</p>
 <!--# else -->
 <p id="ipv6-status"></p>
+<noscript><p class="red">You are connected over IPv4. Enable JavaScript to test whether you’re IPv6‐capable.</p></noscript>
 <script>
 {
   const show = (color, text) => {
@@ -96,7 +97,7 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
     mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(5000),
   }).then(
     () => show("yellow", "You are IPv6‐capable but connected over IPv4 for some reason."),
-    () => show("red", "You are not connected over IPv6."),
+    () => show("red", "You are connected over IPv4."),
   );
 }
 </script>
