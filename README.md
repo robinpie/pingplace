@@ -18,8 +18,15 @@ The script is hacked together for my machine, caveat emptor.
     journalctl -u pingplaced -u pingplace-web      # logs
     cat /proc/net/raw6                             # last column: dropped pings
 
-    # back up the canvas
-    cp /var/lib/pingplace/canvas.bmp somewhere/
+    # backups: every 10 minutes, kept for 7 days
+    ls /var/lib/pingplace-backups/
+    sudo systemctl start pingplace-backup          # take one now
+
+    # restore one
+    sudo systemctl stop pingplaced
+    sudo -u pingplace zstd -d -f /var/lib/pingplace-backups/canvas-TIMESTAMP.bmp.zst -o /var/lib/pingplace/canvas.bmp
+    sudo systemctl start pingplaced
+    sudo systemctl restart pingplace-web           # or it keeps serving the newer canvas
 
     # wipe it
     sudo systemctl stop pingplaced

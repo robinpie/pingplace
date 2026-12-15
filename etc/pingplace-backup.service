@@ -1,0 +1,18 @@
+[Unit]
+Description=pingplace: canvas backup
+ConditionPathExists=/var/lib/pingplace/canvas.bmp
+
+[Service]
+Type=oneshot
+# The last argument is how many days of backups to keep.
+ExecStart=/usr/local/lib/pingplace/pingplace-backup.sh /var/lib/pingplace/canvas.bmp /var/lib/pingplace-backups 7
+Nice=19
+
+User=pingplace
+StateDirectory=pingplace-backups
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

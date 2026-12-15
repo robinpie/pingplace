@@ -12,24 +12,26 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 apt-get install -y --no-install-recommends \
-    gcc libc6-dev python3 python3-pil nginx certbot iproute2
+    gcc libc6-dev python3 python3-pil nginx certbot iproute2 zstd
 
 # Programs and static files
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 gcc -O2 -Wall -Wextra -o "$build/pingplaced" src/pingplaced.c
 install -d /usr/local/lib/pingplace /usr/local/share/pingplace/www
-install -m 755 "$build/pingplaced" src/pingplace-web.py /usr/local/lib/pingplace/
+install -m 755 "$build/pingplaced" src/pingplace-web.py src/pingplace-backup.sh \
+    /usr/local/lib/pingplace/
 install -m 644 www/* /usr/local/share/pingplace/www/
 
 # Services
 install -D -m 644 etc/sysusers.conf /etc/sysusers.d/pingplace.conf
 systemd-sysusers /etc/sysusers.d/pingplace.conf
-install -m 644 etc/pingplaced.service etc/pingplace-web.service /etc/systemd/system/
+install -m 644 etc/pingplaced.service etc/pingplace-web.service \
+    etc/pingplace-backup.service etc/pingplace-backup.timer /etc/systemd/system/
 install -D -m 644 etc/nginx-restart.conf /etc/systemd/system/nginx.service.d/pingplace.conf
 systemctl daemon-reload
-systemctl enable pingplaced pingplace-web nginx
-systemctl restart pingplaced pingplace-web
+systemctl enable pingplaced pingplace-web pingplace-backup.timer nginx
+systemctl restart pingplaced pingplace-web pingplace-backup.timer
 
 # nginx: plain HTTP first, which is enough to get a certificate, then HTTPS
 install -d "$webroot"
