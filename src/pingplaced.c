@@ -8,7 +8,9 @@
  *   eXXX:YYYR:RGGB:B...    e = fixed, X/Y = position, RGB = colour, . = ignored
  *
  * The kernel answers the pings; we only get a copy of each request through a
- * raw socket, and look at nothing but its destination address.
+ * raw socket, and look at nothing but its addresses: the destination is the
+ * pixel, the source /64 is what gets rate limited. Pings over the limit are
+ * still answered, they just don't draw.
  *
  * The canvas is an ordinary top-down 24 bit BMP, mmapped. Its pixel data
  * starts at 4096, and the gap after the headers holds two native-endian u64s:
@@ -39,6 +41,12 @@
 #define CREATED_OFF 64
 #define CHANGES_OFF 72
 #define BATCH 256
+
+#define RATE 150                /* pings per second per source /64 */
+#define BURST RATE              /* how many may arrive at once after a pause */
+#define INTERVAL (1000000000ull / RATE)
+#define SLOT_BITS 20            /* 16 MiB of table */
+#define WAYS 8                  /* slots a given /64 may live in */
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -157,6 +165,46 @@ static void draw(uint8_t *canvas, const uint8_t *a)
 	}
 }
 
+static uint64_t now_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+/*
+ * Token bucket, stored as the time at which it will be full again. Once that
+ * has passed, the slot says nothing a fresh one wouldn't, so it can be reused;
+ * nothing needs expiring. If all the slots for a /64 are busy, the one closest
+ * to full is sacrificed.
+ */
+static int allow(const uint8_t *src, uint64_t now)
+{
+	static struct { uint64_t net, full; } slots[1 << SLOT_BITS];
+	uint64_t net;
+	memcpy(&net, src, sizeof net);
+
+	uint64_t h = (net ^ net >> 32) * 0x9e3779b97f4a7c15ull;
+	size_t base = h >> (64 - SLOT_BITS) & ~(size_t)(WAYS - 1);
+	size_t pick = base;
+	for (size_t i = base; i < base + WAYS; i++) {
+		if (slots[i].net == net) {
+			pick = i;
+			break;
+		}
+		if (slots[i].full < slots[pick].full)
+			pick = i;
+	}
+	if (slots[pick].net != net || slots[pick].full < now) {
+		slots[pick].net = net;
+		slots[pick].full = now;
+	}
+	if (slots[pick].full - now > (BURST - 1) * INTERVAL)
+		return 0;
+	slots[pick].full += INTERVAL;
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
 	struct in6_addr prefix;
@@ -168,6 +216,7 @@ int main(int argc, char **argv)
 	drop_caps();
 
 	static struct mmsghdr msgs[BATCH];
+	static struct sockaddr_in6 from[BATCH];
 	static union {
 		struct cmsghdr align;
 		char buf[CMSG_SPACE(sizeof(struct in6_pktinfo))];
@@ -176,6 +225,8 @@ int main(int argc, char **argv)
 	for (;;) {
 		for (int i = 0; i < BATCH; i++) {
 			msgs[i].msg_hdr = (struct msghdr){
+				.msg_name = &from[i],
+				.msg_namelen = sizeof from[i],
 				.msg_control = ctl[i].buf,
 				.msg_controllen = sizeof ctl[i].buf,
 			};
@@ -186,6 +237,7 @@ int main(int argc, char **argv)
 				continue;
 			err(1, "recvmmsg");
 		}
+		uint64_t now = now_ns();
 		for (int i = 0; i < n; i++) {
 			struct cmsghdr *c = CMSG_FIRSTHDR(&msgs[i].msg_hdr);
 			if (!c || c->cmsg_level != IPPROTO_IPV6 || c->cmsg_type != IPV6_PKTINFO)
@@ -194,6 +246,8 @@ int main(int argc, char **argv)
 			memcpy(&pi, CMSG_DATA(c), sizeof pi);
 			const uint8_t *a = pi.ipi6_addr.s6_addr;
 			if (memcmp(a, prefix.s6_addr, 8) || (a[8] ^ prefix.s6_addr[8]) & 0xf0)
+				continue;
+			if (!allow(from[i].sin6_addr.s6_addr, now))
 				continue;
 			draw(canvas, a);
 		}
