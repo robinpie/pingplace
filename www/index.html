@@ -96,7 +96,7 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
     mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(5000),
   }).then(
     () => show("yellow", "You are IPv6‐capable but connected over IPv4 for some reason."),
-    () => show("red", "You are not IPv6‐capable."),
+    () => show("red", "You are not connected over IPv6."),
   );
 }
 </script>
