@@ -7,7 +7,7 @@ Takes copies of echo requests from raw sockets and uses them to write pixels int
 
 ## Deploying
 
-./setup.sh
+`./setup.sh`
 
 The script is hacked together for my machine, caveat emptor.
 
