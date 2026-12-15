@@ -3,7 +3,7 @@
 A 4096×4096 canvas that anyone can draw on with ICMPv6 echo requests.
 Live at <https://pingplace.dreamstation.systems/>.
 
-Takes copies of echo requests from raw sockets and uses them to write pixels into a mmapped `bmp`. We then encode it as a `webp` really fast and cheap and serve it.
+Takes copies of echo requests from raw sockets and uses them to write pixels into a mmapped `bmp`. We then encode it as a `webp` really fast and cheap (a small lossy preview and the full lossless expansion) and serve it.
 
 ## Deploying
 

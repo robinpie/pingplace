@@ -10,13 +10,48 @@ img { display: block; width: 100%; height: auto; box-sizing: border-box; border:
 pre { overflow-x: auto; padding: .75rem; background: #eee; color: #111; }
 b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
 </style>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "@id": "https://pingplace.dreamstation.systems/#app",
+  "name": "pingplace",
+  "url": "https://pingplace.dreamstation.systems/",
+  "description": "Draw with ICMPv6 on a 4096x4096 canvas",
+  "inLanguage": "en",
+  "applicationCategory": "EntertainmentApplication",
+  "operatingSystem": "Any",
+  "isAccessibleForFree": true,
+  "image": {
+    "@type": "ImageObject",
+    "name": "The current canvas",
+    "contentUrl": "https://pingplace.dreamstation.systems/canvas.webp",
+    "thumbnailUrl": "https://pingplace.dreamstation.systems/preview.webp",
+    "encodingFormat": "image/webp",
+    "width": 4096,
+    "height": 4096
+  },
+  "author": {
+    "@type": "Person",
+    "name": "Robin",
+    "url": "https://dreamstation.systems/personal/",
+    "sameAs": "https://github.com/robinpie"
+  },
+  "subjectOf": {
+    "@type": "SoftwareSourceCode",
+    "name": "pingplace",
+    "codeRepository": "https://github.com/robinpie/pingplace",
+    "license": "https://opensource.org/license/mit"
+  }
+}
+</script>
 </head>
 <body>
 <h1>pingplace</h1>
 <nav><a href="https://dreamstation.systems/personal/">Main site</a> ⁂ <a href="https://github.com/robinpie/pingplace">Code</a></nav>
 <p>Draw with ICMPv6 on a 4096x4096 canvas</p>
-<a href="/canvas.webp"><img src="/canvas.webp" width="4096" height="4096" alt="The current canvas"></a>
-<p>(click to expand)</p>
+<a href="/canvas.webp"><img src="/preview.webp" width="2048" height="2048" alt="The current canvas"></a>
+<p>(click to expand to full‐size lossless version)</p>
 
 <h2>How to draw</h2>
 <p>Every possible pixel in every possible color has its own address. Ping it to set that pixel:</p>
@@ -31,7 +66,7 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
 <pre>ping -6 -c 1 2620:c5:d000:a003:e<b class="x">800</b>:<b class="y">800</b><b class="c">f:f880:0</b>000</pre>
 <p>hex 800 = dec 2048, so it goes in the middle. ff8800 = orange.</p>
 <p>This viewer is hosted dual‐stack so IPv4 users can view, but you need IPv6 to draw.</p>
-<p>This has no rate‐limiting or anything like that yet. <strong>Botting and such is absolutely welcome and encouraged</strong>, given that you please send pings at a reasonable speed (100 per second is fine), and don’t draw egregiously offensive or illegal content.</p>
+<p>This has no rate‐limiting or anything like that yet. <strong>Botting and such is absolutely welcome and encouraged</strong>, given that you please send pings at a reasonable speed (100 per second or a little more is very reasonable), and don’t draw egregiously offensive or illegal content.</p>
 
 <h2>Why?</h2>
 <p>IPv6 is massive enough for silly experiments like this. This service is only using a sixteenth of a single /64, and there are quintillions of those.</p>
