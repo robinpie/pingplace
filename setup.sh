@@ -38,12 +38,21 @@ install -m 644 etc/nginx-http.conf /etc/nginx/conf.d/pingplace-http.conf
 nginx -t
 # Not a reload: that can't go from the default site's wildcard listeners to ours.
 systemctl restart nginx
-if [ ! -e "/etc/letsencrypt/live/$domain/fullchain.pem" ]; then
+get_cert() {
+    [ -e "/etc/letsencrypt/live/$1/fullchain.pem" ] && return
     certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
-        --webroot -w "$webroot" -d "$domain" \
+        --webroot -w "$webroot" --cert-name "$1" -d "$1" \
         --deploy-hook "systemctl reload nginx"
-fi
+}
+get_cert "$domain"
 install -m 644 etc/nginx-https.conf /etc/nginx/conf.d/pingplace-https.conf
+nginx -t
+systemctl reload nginx
+
+# The IPv6 test host. Needs an AAAA record and no A record. It has its own
+# certificate so browsers can't reuse an IPv4 connection to the main site for it.
+get_cert "ipv6.$domain"
+install -m 644 etc/nginx-ipv6.conf /etc/nginx/conf.d/pingplace-ipv6.conf
 nginx -t
 systemctl reload nginx
 
