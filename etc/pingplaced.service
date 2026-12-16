@@ -6,7 +6,7 @@ After=network.target
 Environment=PREFIX=2620:c5:d000:a003:e000::
 # Make the whole /68 local, so the kernel accepts and answers pings to it.
 ExecStartPre=+/usr/sbin/ip -6 route replace local ${PREFIX}/68 dev lo
-ExecStart=/usr/local/lib/pingplace/pingplaced /var/lib/pingplace/canvas.bmp ${PREFIX} /var/lib/pingplace-log /var/lib/pingplace/owners.bin /var/lib/pingplace/bans.txt /run/pingplace/control
+ExecStart=/usr/local/lib/pingplace/pingplaced /var/lib/pingplace/canvas.bmp ${PREFIX} /var/lib/pingplace-log /var/lib/pingplace/owners.bin /var/lib/pingplace/bans.txt /run/pingplace/control /var/lib/pingplace/asns.txt
 ExecStopPost=+-/usr/sbin/ip -6 route del local ${PREFIX}/68 dev lo
 Restart=always
 RestartSec=1

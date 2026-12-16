@@ -1,0 +1,10 @@
+[Unit]
+Description=pingplace: update the AS table every day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

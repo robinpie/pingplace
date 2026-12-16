@@ -1,7 +1,7 @@
 /*
  * pingplaced - turn ICMPv6 echo requests into pixels.
  *
- * usage: pingplaced CANVAS.bmp PREFIX LOG_DIR OWNERS BANS CONTROL
+ * usage: pingplaced CANVAS.bmp PREFIX LOG_DIR OWNERS BANS CONTROL ASNS
  *
  * PREFIX is the base of a /68.
  *
@@ -11,8 +11,12 @@
  *
  * The kernel answers the pings; we only get a copy of each request through a
  * raw socket, and look at nothing but its addresses: the destination is the
- * pixel, the source /64 and /48 are what gets rate limited. Pings over either
+ * pixel, the source /64, /48 and /32 are what gets rate limited. Pings over any
  * limit are still answered, they just don't draw.
+ *
+ * If several ASes share a /32, each has its own limit there. ASNS says who is
+ * who: sorted "FIRST LAST ASN" lines, from pingplace-asn.py. Addresses that
+ * aren't in it, or all of them if it is missing, just share their /32's limit.
  *
  * The canvas is an ordinary top-down 24 bit BMP, mmapped. Its pixel data
  * starts at 4096, and the gap after the headers holds two native-endian u64s:
@@ -67,6 +71,7 @@
 /* Pings per second, and how many may arrive at once after a pause. */
 #define RATE_64 150             /* per source /64 */
 #define RATE_48 1000            /* per source /48, all its /64s together */
+#define RATE_32 10000           /* per source /32, or each AS's part of it */
 #define SLOT_BITS 20            /* 16 MiB per table, one for each limit */
 #define WAYS 8                  /* slots a given network may live in */
 
@@ -393,14 +398,86 @@ static int take(struct slot *slots, uint64_t net, uint64_t rate, uint64_t now)
 	return 1;
 }
 
-/* The /64 goes first, so what it sends over its own limit doesn't eat into the /48's. */
+static struct range { uint8_t first[16], last[16]; uint32_t asn; } *ranges;
+static size_t nranges;
+
+/* Returns 0, or -1 with the old table still in place. */
+static int load_asns(const char *path)
+{
+	FILE *f = fopen(path, "re");
+	if (!f) {
+		warn("%s", path);
+		return -1;
+	}
+	struct range *list = NULL;
+	size_t n = 0, room = 0;
+	char line[256];
+	int bad = 0;
+	while (!bad && fgets(line, sizeof line, f)) {
+		if (n == room) {
+			room = room ? room * 2 : 1 << 17;
+			list = reallocarray(list, room, sizeof *list);
+			if (!list)
+				err(1, "asns");
+		}
+		char first[64], last[64];
+		struct range *r = &list[n];
+		bad = sscanf(line, "%63s %63s %u", first, last, &r->asn) != 3 ||
+		      inet_pton(AF_INET6, first, r->first) != 1 ||
+		      inet_pton(AF_INET6, last, r->last) != 1 ||
+		      memcmp(r->first, r->last, 16) > 0 ||
+		      (n && memcmp(list[n - 1].last, r->first, 16) >= 0);
+		n++;
+	}
+	if (bad)
+		warnx("%s: bad or unsorted line: %s", path, line);
+	if (ferror(f)) {
+		warnx("%s: read error", path);
+		bad = 1;
+	}
+	fclose(f);
+	if (bad) {
+		free(list);
+		return -1;
+	}
+	free(ranges);
+	ranges = list;
+	nranges = n;
+	return 0;
+}
+
+/* Returns 0 if unknown. */
+static uint32_t find_asn(const uint8_t *src)
+{
+	size_t lo = 0, hi = nranges;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		if (memcmp(src, ranges[mid].first, 16) < 0)
+			hi = mid;
+		else if (memcmp(src, ranges[mid].last, 16) > 0)
+			lo = mid + 1;
+		else
+			return ranges[mid].asn;
+	}
+	return 0;
+}
+
+/*
+ * Smallest network first, so what it sends over its own limit doesn't eat into
+ * those of the larger ones.
+ */
 static int allow(const uint8_t *src, uint64_t now)
 {
-	static struct slot slots64[1 << SLOT_BITS], slots48[1 << SLOT_BITS];
+	static struct slot slots64[1 << SLOT_BITS], slots48[1 << SLOT_BITS],
+		slots32[1 << SLOT_BITS];
 	uint64_t net64, net48 = 0;
+	uint32_t net32;
 	memcpy(&net64, src, 8);
 	memcpy(&net48, src, 6);
-	return take(slots64, net64, RATE_64, now) && take(slots48, net48, RATE_48, now);
+	memcpy(&net32, src, 4);
+	return take(slots64, net64, RATE_64, now) &&
+	       take(slots48, net48, RATE_48, now) &&
+	       take(slots32, (uint64_t)net32 << 32 | find_asn(src), RATE_32, now);
 }
 
 static struct ban { uint8_t net[16]; int bits; } *bans;
@@ -500,10 +577,11 @@ static int open_control(const char *path)
 /*
  * One command per datagram, answered with "ok" or "error":
  *   bans                 read the ban list again
+ *   asns                 read the AS table again
  *   white X Y W H        paint a rectangle white
  *   removed X Y W H      same, with text saying ADMIN REMOVED
  */
-static void control(int s, uint8_t *canvas, const char *bans_path)
+static void control(int s, uint8_t *canvas, const char *bans_path, const char *asns_path)
 {
 	char buf[128], verb[16];
 	struct sockaddr_un from;
@@ -516,6 +594,8 @@ static void control(int s, uint8_t *canvas, const char *bans_path)
 	int x, y, w, h, ok = 0;
 	if (!strcmp(buf, "bans")) {
 		ok = !load_bans(bans_path);
+	} else if (!strcmp(buf, "asns")) {
+		ok = !load_asns(asns_path);
 	} else if (sscanf(buf, "%15s %d %d %d %d", verb, &x, &y, &w, &h) == 5 &&
 		   (!strcmp(verb, "white") || !strcmp(verb, "removed")) &&
 		   x >= 0 && y >= 0 && w > 0 && h > 0 &&
@@ -531,8 +611,8 @@ static void control(int s, uint8_t *canvas, const char *bans_path)
 int main(int argc, char **argv)
 {
 	struct in6_addr prefix;
-	if (argc != 7 || inet_pton(AF_INET6, argv[2], &prefix) != 1)
-		errx(2, "usage: pingplaced CANVAS.bmp PREFIX LOG_DIR OWNERS BANS CONTROL");
+	if (argc != 8 || inet_pton(AF_INET6, argv[2], &prefix) != 1)
+		errx(2, "usage: pingplaced CANVAS.bmp PREFIX LOG_DIR OWNERS BANS CONTROL ASNS");
 
 	uint8_t *canvas = open_canvas(argv[1]);
 	int log_dir = open(argv[3], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -541,6 +621,8 @@ int main(int argc, char **argv)
 	uint8_t *owners = open_owners(argv[4], canvas, log_dir);
 	if (load_bans(argv[5]))
 		errx(1, "can't start without the ban list");
+	if (load_asns(argv[7]))
+		warnx("no AS table, limiting whole /32s");
 	int s = open_socket();
 	drop_caps();
 	int ctl_sock = open_control(argv[6]);
@@ -564,7 +646,7 @@ int main(int argc, char **argv)
 			err(1, "poll");
 		}
 		if (fds[1].revents)
-			control(ctl_sock, canvas, argv[5]);
+			control(ctl_sock, canvas, argv[5], argv[7]);
 		if (!fds[0].revents)
 			continue;
 
@@ -594,9 +676,10 @@ int main(int argc, char **argv)
 			const uint8_t *a = pi.ipi6_addr.s6_addr;
 			if (memcmp(a, prefix.s6_addr, 8) || (a[8] ^ prefix.s6_addr[8]) & 0xf0)
 				continue;
-			if (!allow(from[i].sin6_addr.s6_addr, now))
-				continue;
+			/* Bans first, so the banned don't use up their neighbours' limits. */
 			if (banned(from[i].sin6_addr.s6_addr))
+				continue;
+			if (!allow(from[i].sin6_addr.s6_addr, now))
 				continue;
 			if (draw(canvas, a)) {
 				fill_record(&records[changed], wall, from[i].sin6_addr.s6_addr, a);

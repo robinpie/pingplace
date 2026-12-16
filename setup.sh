@@ -20,7 +20,7 @@ trap 'rm -rf "$build"' EXIT
 gcc -O2 -Wall -Wextra -o "$build/pingplaced" src/pingplaced.c
 install -d /usr/local/lib/pingplace /usr/local/share/pingplace/www
 install -m 755 "$build/pingplaced" src/pingplace-web.py src/pingplace-backup.sh \
-    src/pingplace-log.py src/pingplace-admin.py /usr/local/lib/pingplace/
+    src/pingplace-log.py src/pingplace-admin.py src/pingplace-asn.py /usr/local/lib/pingplace/
 install -m 644 src/admin.html /usr/local/lib/pingplace/
 install -m 644 www/* /usr/local/share/pingplace/www/
 
@@ -40,11 +40,16 @@ fi
 install -D -m 644 etc/sysusers.conf /etc/sysusers.d/pingplace.conf
 systemd-sysusers /etc/sysusers.d/pingplace.conf
 install -m 644 etc/pingplaced.service etc/pingplace-web.service etc/pingplace-admin.service \
-    etc/pingplace-backup.service etc/pingplace-backup.timer /etc/systemd/system/
+    etc/pingplace-backup.service etc/pingplace-backup.timer \
+    etc/pingplace-asn.service etc/pingplace-asn.timer /etc/systemd/system/
 install -D -m 644 etc/nginx-restart.conf /etc/systemd/system/nginx.service.d/pingplace.conf
 systemctl daemon-reload
-systemctl enable pingplaced pingplace-web pingplace-admin pingplace-backup.timer nginx
-systemctl restart pingplaced pingplace-web pingplace-admin pingplace-backup.timer
+systemctl enable pingplaced pingplace-web pingplace-admin pingplace-backup.timer \
+    pingplace-asn.timer nginx
+systemctl restart pingplaced pingplace-web pingplace-admin pingplace-backup.timer \
+    pingplace-asn.timer
+# Not worth failing over: without it, whole /32s are limited. The timer retries.
+systemctl start pingplace-asn || echo "Couldn't update the AS table, continuing" >&2
 
 # nginx: plain HTTP first, which is enough to get a certificate, then HTTPS
 install -d "$webroot"

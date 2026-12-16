@@ -1,0 +1,18 @@
+[Unit]
+Description=pingplace: AS table update
+Wants=network-online.target
+After=network-online.target pingplaced.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/pingplace/pingplace-asn.py /var/lib/pingplace/asns.txt /run/pingplace/control
+TimeoutStartSec=5min
+
+User=pingplace
+ReadWritePaths=/var/lib/pingplace
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
