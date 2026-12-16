@@ -1,7 +1,7 @@
 /*
  * pingplaced - turn ICMPv6 echo requests into pixels.
  *
- * usage: pingplaced CANVAS.bmp PREFIX        (PREFIX is the base of a /68)
+ * usage: pingplaced CANVAS.bmp PREFIX LOG_DIR    (PREFIX is the base of a /68)
  *
  * Destination address, after the 64 bit network part:
  *
@@ -16,9 +16,13 @@
  * starts at 4096, and the gap after the headers holds two native-endian u64s:
  *   64: creation time in ns
  *   72: number of pixel changes so far (bumped after the pixel is written)
+ *
+ * Every pixel change is also logged, see struct record; pingplace-log.py
+ * prints the logs. When they outgrow LOG_MAX, the oldest file is deleted.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -27,6 +31,7 @@
 #include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -41,6 +46,10 @@
 #define CREATED_OFF 64
 #define CHANGES_OFF 72
 #define BATCH 256
+
+#define LOG_MAX 100000000000ll  /* bytes, all files together */
+#define LOG_SEGMENT 1000000000ll /* bytes per file */
+#define LOG_RETRY 60            /* seconds to wait after an error */
 
 #define RATE 150                /* pings per second per source /64 */
 #define BURST RATE              /* how many may arrive at once after a pause */
@@ -148,7 +157,8 @@ static void drop_caps(void)
 		err(1, "capset");
 }
 
-static void draw(uint8_t *canvas, const uint8_t *a)
+/* Returns whether that changed anything. */
+static int draw(uint8_t *canvas, const uint8_t *a)
 {
 	unsigned x = (a[8] & 0x0f) << 8 | a[9];
 	unsigned y = a[10] << 4 | a[11] >> 4;
@@ -159,10 +169,91 @@ static void draw(uint8_t *canvas, const uint8_t *a)
 	};
 	uint8_t *p = canvas + PIXELS_OFF + (y * SIDE + x) * 3;
 
-	if (memcmp(p, bgr, 3)) {
-		memcpy(p, bgr, 3);
-		__atomic_fetch_add((uint64_t *)(canvas + CHANGES_OFF), 1, __ATOMIC_RELEASE);
+	if (!memcmp(p, bgr, 3))
+		return 0;
+	memcpy(p, bgr, 3);
+	__atomic_fetch_add((uint64_t *)(canvas + CHANGES_OFF), 1, __ATOMIC_RELEASE);
+	return 1;
+}
+
+struct record {
+	uint32_t time;          /* unix, native-endian */
+	uint8_t net[8];         /* source /64 */
+	uint8_t pixel[6];       /* XX XY YY RR GG BB */
+} __attribute__((packed));
+
+static void fill_record(struct record *r, uint32_t time, const uint8_t *src, const uint8_t *a)
+{
+	r->time = time;
+	memcpy(r->net, src, sizeof r->net);
+	for (int i = 0; i < 6; i++)     /* the address has it all, half a byte off */
+		r->pixel[i] = a[8 + i] << 4 | a[9 + i] >> 4;
+}
+
+static int is_segment(const struct dirent *d)
+{
+	return !strncmp(d->d_name, "pixels-", 7);
+}
+
+/* Delete the oldest segments until there is room for a whole new one. */
+static void prune_log(int dir)
+{
+	struct dirent **names;
+	int n = scandirat(dir, ".", &names, is_segment, alphasort);
+	if (n < 0) {
+		warn("listing logs");
+		return;
 	}
+	long long total = 0;
+	for (int i = n - 1; i >= 0; i--) {      /* newest first */
+		struct stat st;
+		if (!fstatat(dir, names[i]->d_name, &st, 0))
+			total += st.st_size;
+		if (total > LOG_MAX - LOG_SEGMENT && unlinkat(dir, names[i]->d_name, 0))
+			warn("deleting %s", names[i]->d_name);
+		free(names[i]);
+	}
+	free(names);
+}
+
+/* Trouble with the log is no reason to stop drawing: complain, retry later. */
+static void write_log(int dir, const struct record *r, size_t len, time_t now)
+{
+	static int fd = -1;
+	static long long size;
+	static time_t retry;
+
+	if (fd >= 0 && size + (long long)len > LOG_SEGMENT) {
+		close(fd);
+		fd = -1;
+	}
+	if (fd < 0) {
+		if (now < retry)
+			return;
+		prune_log(dir);
+		char name[64];
+		strftime(name, sizeof name, "pixels-%Y%m%dT%H%M%SZ.log", gmtime(&now));
+		fd = openat(dir, name, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
+		if (fd < 0) {
+			warn("%s", name);
+			retry = now + LOG_RETRY;
+			return;
+		}
+		size = 0;
+	}
+	ssize_t w = write(fd, r, len);
+	if (w != (ssize_t)len) {
+		if (w < 0)
+			warn("writing log");
+		else
+			warnx("writing log: short write");
+		/* It may end in half a record now, so continue in a new file. */
+		close(fd);
+		fd = -1;
+		retry = now + LOG_RETRY;
+		return;
+	}
+	size += len;
 }
 
 static uint64_t now_ns(void)
@@ -208,10 +299,13 @@ static int allow(const uint8_t *src, uint64_t now)
 int main(int argc, char **argv)
 {
 	struct in6_addr prefix;
-	if (argc != 3 || inet_pton(AF_INET6, argv[2], &prefix) != 1)
-		errx(2, "usage: pingplaced CANVAS.bmp PREFIX");
+	if (argc != 4 || inet_pton(AF_INET6, argv[2], &prefix) != 1)
+		errx(2, "usage: pingplaced CANVAS.bmp PREFIX LOG_DIR");
 
 	uint8_t *canvas = open_canvas(argv[1]);
+	int log_dir = open(argv[3], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (log_dir < 0)
+		err(1, "%s", argv[3]);
 	int s = open_socket();
 	drop_caps();
 
@@ -221,6 +315,7 @@ int main(int argc, char **argv)
 		struct cmsghdr align;
 		char buf[CMSG_SPACE(sizeof(struct in6_pktinfo))];
 	} ctl[BATCH];
+	static struct record records[BATCH];
 
 	for (;;) {
 		for (int i = 0; i < BATCH; i++) {
@@ -238,6 +333,8 @@ int main(int argc, char **argv)
 			err(1, "recvmmsg");
 		}
 		uint64_t now = now_ns();
+		time_t wall = time(NULL);
+		size_t changed = 0;
 		for (int i = 0; i < n; i++) {
 			struct cmsghdr *c = CMSG_FIRSTHDR(&msgs[i].msg_hdr);
 			if (!c || c->cmsg_level != IPPROTO_IPV6 || c->cmsg_type != IPV6_PKTINFO)
@@ -249,7 +346,10 @@ int main(int argc, char **argv)
 				continue;
 			if (!allow(from[i].sin6_addr.s6_addr, now))
 				continue;
-			draw(canvas, a);
+			if (draw(canvas, a))
+				fill_record(&records[changed++], wall, from[i].sin6_addr.s6_addr, a);
 		}
+		if (changed)
+			write_log(log_dir, records, changed * sizeof *records, wall);
 	}
 }

@@ -20,7 +20,7 @@ trap 'rm -rf "$build"' EXIT
 gcc -O2 -Wall -Wextra -o "$build/pingplaced" src/pingplaced.c
 install -d /usr/local/lib/pingplace /usr/local/share/pingplace/www
 install -m 755 "$build/pingplaced" src/pingplace-web.py src/pingplace-backup.sh \
-    /usr/local/lib/pingplace/
+    src/pingplace-log.py /usr/local/lib/pingplace/
 install -m 644 www/* /usr/local/share/pingplace/www/
 
 # Services
