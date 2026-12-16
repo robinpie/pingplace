@@ -17,11 +17,7 @@ The first run asks for a password for the admin panel. To change it, `sudo rm /e
 
 ## Moderating
 
-Log in at `/admin` as `admin`. Click a pixel to see which /64 drew it and when, and to ban that /64 or its /48. Switch to the rectangle tool to white out an area or fill it with "ADMIN REMOVED".
-
-Banned networks' pings are still answered, they just don't draw. What they already drew stays. The bans are in `/var/lib/pingplace/bans.txt`.
-
-Erasing can't be undone except by restoring a backup. It isn't in the pixel logs, but it is in pingplaced's journal.
+Log in at `/admin` to ban prefixes and remove pixels.
 
 ## Operating
 
