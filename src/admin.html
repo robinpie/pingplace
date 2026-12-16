@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pingplace admin</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: flex; font: 1rem/1.5 sans-serif; }
+#view { flex: 1; min-width: 0; min-height: 0; background: #888; touch-action: none; cursor: crosshair; }
+aside { width: 22rem; padding: 1rem; overflow-y: auto; border-left: 1px solid #888; }
+h1 { font-size: 1.25rem; margin: 0; } h2 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+p { margin: .25rem 0; } ul { margin: 0; padding: 0; list-style: none; }
+li { margin: .25rem 0; }
+button { font: inherit; }
+code { overflow-wrap: anywhere; }
+.swatch { display: inline-block; width: 1em; height: 1em; border: 1px solid #888; vertical-align: -.1em; }
+#status { min-height: 1.5em; } #status.error { color: #b00020; }
+.hint { color: #555; font-size: .875rem; }
+@media (max-width: 45rem) {
+  body { flex-direction: column; }
+  aside { width: auto; height: 45%; border-left: 0; border-top: 1px solid #888; }
+}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<aside>
+<h1>pingplace admin</h1>
+<p><button id="refresh">Refresh canvas</button> <span id="hover"></span></p>
+<p id="status" role="status"></p>
+
+<h2>Tool</h2>
+<p><label><input type="radio" name="tool" value="inspect" checked> Inspect pixel</label>
+<label><input type="radio" name="tool" value="erase"> Erase rectangle</label></p>
+<p class="hint">Scroll/pinch to zoom, drag to pan</p>
+
+<section id="inspect"><h2>Pixel</h2><div id="pixel">Click a pixel.</div></section>
+
+<section id="erase" hidden>
+<h2>Rectangle</h2>
+<p id="rect">Drag over an area.</p>
+<p><button id="removed" disabled>Fill with “ADMIN REMOVED”</button>
+<button id="white" disabled>White out</button></p>
+</section>
+
+<h2>Bans</h2>
+<ul id="bans"></ul>
+</aside>
+<script>
+"use strict";
+const SIDE = 4096;
+const $ = id => document.getElementById(id);
+const view = $("view"), ctx = view.getContext("2d");
+
+let image = null;               // ImageBitmap of the canvas
+let scale = 0, ox = 0, oy = 0;  // screen = canvas * scale + offset, in CSS pixels
+let selected = null;            // inspected pixel: {x, y}
+let rect = null;                // area to erase: {x, y, w, h}
+let bans = [];
+let pixel = null;               // what the server said about the selected pixel
+
+const tool = () => document.querySelector("[name=tool]:checked").value;
+
+function status(text, error = false) {
+  $("status").textContent = text;
+  $("status").className = error ? "error" : "";
+}
+
+// Run something async, showing what went wrong if it does.
+const attempt = f => async (...args) => {
+  try { await f(...args); } catch (e) { status(e.message, true); }
+};
+
+async function api(path, body) {
+  const r = await fetch("/admin/" + path, body && {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+
+function el(tag, text, props = {}) {
+  return Object.assign(document.createElement(tag), { textContent: text, ...props });
+}
+
+// --- the view ---
+
+let queued = false;
+function redraw() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    const d = devicePixelRatio;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, view.width, view.height);
+    if (!image) return;
+    ctx.setTransform(d * scale, 0, 0, d * scale, d * ox, d * oy);
+    ctx.imageSmoothingEnabled = scale * d < 1;
+    ctx.drawImage(image, 0, 0);
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    if (tool() === "inspect" && selected) outline({ ...selected, w: 1, h: 1 });
+    if (tool() === "erase" && rect) outline(rect);
+  });
+}
+
+function outline({ x, y, w, h }) {
+  for (const [grow, color] of [[1, "#000"], [2, "#fff"], [3, "#f0f"]]) {
+    ctx.strokeStyle = color;
+    ctx.strokeRect(x * scale + ox - grow + .5, y * scale + oy - grow + .5,
+                   w * scale + 2 * grow - 1, h * scale + 2 * grow - 1);
+  }
+}
+
+new ResizeObserver(() => {
+  view.width = view.clientWidth * devicePixelRatio;
+  view.height = view.clientHeight * devicePixelRatio;
+  if (!scale) {
+    scale = Math.min(view.clientWidth, view.clientHeight) / SIDE;
+    ox = (view.clientWidth - SIDE * scale) / 2;
+    oy = (view.clientHeight - SIDE * scale) / 2;
+  }
+  redraw();
+}).observe(view);
+
+function zoom(factor, cx, cy) {
+  const next = Math.min(64, Math.max(.05, scale * factor));
+  ox = cx - (cx - ox) * next / scale;
+  oy = cy - (cy - oy) * next / scale;
+  scale = next;
+  redraw();
+}
+
+const toCanvas = p => ({ x: Math.floor((p.x - ox) / scale), y: Math.floor((p.y - oy) / scale) });
+const onCanvas = c => c.x >= 0 && c.y >= 0 && c.x < SIDE && c.y < SIDE;
+const clamp = v => Math.min(SIDE - 1, Math.max(0, v));
+
+function rectBetween(a, b) {
+  const x = clamp(Math.min(a.x, b.x)), y = clamp(Math.min(a.y, b.y));
+  return { x, y, w: clamp(Math.max(a.x, b.x)) - x + 1, h: clamp(Math.max(a.y, b.y)) - y + 1 };
+}
+
+// --- mouse and touch ---
+
+const pointers = new Map();     // pointerId -> {x, y}
+let gesture = null;             // {kind: "click" | "pan" | "rect", start}
+const position = e => ({ x: e.offsetX, y: e.offsetY });
+
+view.addEventListener("contextmenu", e => e.preventDefault());
+view.addEventListener("wheel", e => {
+  e.preventDefault();
+  const lines = e.deltaMode ? 30 : 1;
+  zoom(Math.exp(-e.deltaY * lines / 400), e.offsetX, e.offsetY);
+}, { passive: false });
+
+view.addEventListener("pointerdown", e => {
+  view.setPointerCapture(e.pointerId);
+  const p = position(e);
+  pointers.set(e.pointerId, p);
+  if (pointers.size > 1) {
+    if (gesture?.kind === "rect") setRect(null);
+    gesture = { kind: "pan" };
+  } else if (e.button !== 0) {
+    gesture = { kind: "pan" };
+  } else {
+    gesture = { kind: tool() === "erase" ? "rect" : "click", start: p };
+  }
+});
+
+view.addEventListener("pointermove", e => {
+  const p = position(e), c = toCanvas(p);
+  $("hover").textContent = onCanvas(c) ? `${c.x}, ${c.y}` : "";
+  const old = pointers.get(e.pointerId);
+  if (!old || !gesture) return;
+  if (gesture.kind === "click" && Math.hypot(p.x - gesture.start.x, p.y - gesture.start.y) > 4)
+    gesture.kind = "pan";
+  if (gesture.kind === "rect") {
+    setRect(rectBetween(toCanvas(gesture.start), c));
+  } else if (gesture.kind === "pan") {
+    // With two fingers, each contributes half the movement.
+    ox += (p.x - old.x) / pointers.size;
+    oy += (p.y - old.y) / pointers.size;
+    if (pointers.size === 2) {
+      const [other] = [...pointers].filter(([id]) => id !== e.pointerId).map(([, q]) => q);
+      const before = Math.hypot(old.x - other.x, old.y - other.y);
+      const after = Math.hypot(p.x - other.x, p.y - other.y);
+      if (before && after) zoom(after / before, (p.x + other.x) / 2, (p.y + other.y) / 2);
+    }
+    redraw();
+  }
+  pointers.set(e.pointerId, p);
+});
+
+for (const type of ["pointerup", "pointercancel"]) {
+  view.addEventListener(type, e => {
+    pointers.delete(e.pointerId);
+    if (type === "pointerup" && gesture?.kind === "click") {
+      const c = toCanvas(position(e));
+      if (onCanvas(c)) inspect(c);
+    }
+    if (!pointers.size) gesture = null;
+  });
+}
+
+// --- inspecting ---
+
+const inspect = attempt(async c => {
+  selected = c;
+  pixel = null;
+  $("pixel").textContent = "Looking it up…";
+  redraw();
+  try {
+    const result = await api(`pixel?x=${c.x}&y=${c.y}`);
+    if (selected !== c) return;         // clicked elsewhere meanwhile
+    pixel = result;
+    showPixel();
+  } catch (e) {
+    if (selected === c) $("pixel").textContent = "Lookup failed.";
+    throw e;
+  }
+});
+
+function colorLine(label, color) {
+  const p = el("p", label + " ");
+  const swatch = el("span", "", { className: "swatch" });
+  swatch.style.background = color;
+  p.append(swatch, " ", el("code", color));
+  return p;
+}
+
+function showPixel() {
+  if (!pixel) return;
+  const { x, y, color, owner } = pixel;
+  const out = [el("p", `${x}, ${y}`), colorLine("Now:", color)];
+  if (!owner) {
+    out.push(el("p", "Pixel predates source /64 logging"));
+  } else {
+    if (owner.color !== color) {
+      out.push(el("p", "Erased by an admin, or restored from a backup, since it was last drawn:"));
+      out.push(colorLine("Drawn as:", owner.color));
+    }
+    const by = el("p", "By ");
+    by.append(el("code", owner.net64));
+    const when = new Date(owner.time * 1000);
+    out.push(by, el("p", when.toLocaleString(), { title: when.toISOString() }));
+    const buttons = el("p", "");
+    for (const [net, size] of [[owner.net64, "/64"], [owner.net48, "/48"]]) {
+      const done = bans.some(b => b.net === net);
+      buttons.append(el("button", done ? `${size} banned` : `Ban ${size}`,
+        { disabled: done, title: net, onclick: () => ban(net) }), " ");
+    }
+    out.push(buttons);
+  }
+  $("pixel").replaceChildren(...out);
+}
+
+// --- bans ---
+
+const loadBans = attempt(async () => {
+  bans = await api("bans");
+  $("bans").replaceChildren(...bans.map(({ net, time }) => {
+    const li = el("li", "");
+    const code = el("code", net);
+    if (time) code.title = "since " + new Date(time * 1000).toLocaleString();
+    li.append(code, " ", el("button", "Unban", { onclick: () => unban(net) }));
+    return li;
+  }));
+  if (!bans.length) $("bans").append(el("li", "None."));
+  showPixel();
+});
+
+async function changeBan(action, net) {
+  // The list may have changed even if this fails.
+  try { await api(action, { net }); } finally { await loadBans(); }
+}
+const ban = attempt(async net => { await changeBan("ban", net); status(`Banned ${net}.`); });
+const unban = attempt(async net => { await changeBan("unban", net); status(`Unbanned ${net}.`); });
+
+// --- erasing ---
+
+function setRect(r) {
+  rect = r;
+  $("rect").textContent = r ? `${r.w} × ${r.h} at ${r.x}, ${r.y}` : "Drag over an area.";
+  $("removed").disabled = $("white").disabled = !r;
+  redraw();
+}
+
+const erase = attempt(async label => {
+  const area = rect;
+  setRect(null);
+  try { await api("erase", { ...area, label }); } catch (e) { setRect(area); throw e; }
+  await loadImage();
+  status(`Erased ${area.w} × ${area.h} at ${area.x}, ${area.y}.`);
+});
+$("removed").onclick = () => erase(true);
+$("white").onclick = () => erase(false);
+
+for (const input of document.querySelectorAll("[name=tool]")) {
+  input.onchange = () => {
+    $("inspect").hidden = tool() !== "inspect";
+    $("erase").hidden = tool() !== "erase";
+    redraw();
+  };
+}
+
+// --- the canvas image ---
+
+async function loadImage() {
+  status("Loading canvas…");
+  const r = await fetch("/canvas.webp");
+  if (!r.ok) throw new Error(`Loading the canvas: HTTP ${r.status}`);
+  const next = await createImageBitmap(await r.blob());
+  image?.close();
+  image = next;
+  status("");
+  redraw();
+}
+$("refresh").onclick = attempt(loadImage);
+
+// Firefox restores form controls on reload.
+document.querySelector("[name=tool][value=inspect]").checked = true;
+attempt(loadImage)();
+loadBans();
+</script>
+</body>
+</html>

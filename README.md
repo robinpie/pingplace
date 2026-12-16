@@ -13,9 +13,19 @@ Each source /64 is limited to 150 pings per second.
 
 The script is hacked together for my machine, caveat emptor.
 
+The first run asks for a password for the admin panel. To change it, `sudo rm /etc/pingplace/admin.htpasswd` and deploy again.
+
+## Moderating
+
+Log in at `/admin` as `admin`. Click a pixel to see which /64 drew it and when, and to ban that /64 or its /48. Switch to the rectangle tool to white out an area or fill it with "ADMIN REMOVED".
+
+Banned networks' pings are still answered, they just don't draw. What they already drew stays. The bans are in `/var/lib/pingplace/bans.txt`.
+
+Erasing can't be undone except by restoring a backup. It isn't in the pixel logs, but it is in pingplaced's journal.
+
 ## Operating
 
-    journalctl -u pingplaced -u pingplace-web      # general logs
+    journalctl -u pingplaced -u pingplace-web -u pingplace-admin  # general logs
     cat /proc/net/raw6                             # last column: dropped pings
 
     # backups: per 10 min, cap 7 days

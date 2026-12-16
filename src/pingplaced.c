@@ -1,7 +1,9 @@
 /*
  * pingplaced - turn ICMPv6 echo requests into pixels.
  *
- * usage: pingplaced CANVAS.bmp PREFIX LOG_DIR    (PREFIX is the base of a /68)
+ * usage: pingplaced CANVAS.bmp PREFIX LOG_DIR OWNERS BANS CONTROL
+ *
+ * PREFIX is the base of a /68.
  *
  * Destination address, after the 64 bit network part:
  *
@@ -19,6 +21,12 @@
  *
  * Every pixel change is also logged, see struct record; pingplace-log.py
  * prints the logs. When they outgrow LOG_MAX, the oldest file is deleted.
+ *
+ * For the admin panel, pingplace-admin.py:
+ *   OWNERS   who last drew each pixel, see struct owner. Rebuilt from the logs
+ *            if it is missing or belongs to another canvas.
+ *   BANS     text, one "PREFIX/LENGTH ..." per line; these don't get to draw.
+ *   CONTROL  unix datagram socket taking commands, see control().
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -29,6 +37,7 @@
 #include <linux/capability.h>
 #include <netinet/icmp6.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +46,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -46,6 +56,9 @@
 #define CREATED_OFF 64
 #define CHANGES_OFF 72
 #define BATCH 256
+
+#define OWNERS_OFF 4096         /* the canvas's creation time is at 0 */
+#define OWNERS_SIZE (OWNERS_OFF + SIDE * SIDE * sizeof(struct owner))
 
 #define LOG_MAX 100000000000ll  /* bytes, all files together */
 #define LOG_SEGMENT 1000000000ll /* bytes per file */
@@ -63,9 +76,9 @@ static void put32(uint8_t *p, uint32_t v)
 		p[i] = v >> (8 * i);
 }
 
-static uint8_t *map_fd(int fd)
+static uint8_t *map_fd(int fd, size_t size)
 {
-	uint8_t *m = mmap(NULL, FILE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	uint8_t *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (m == MAP_FAILED)
 		err(1, "mmap");
 	return m;
@@ -82,7 +95,7 @@ static uint8_t *create_canvas(const char *path)
 		err(1, "%s", tmp);
 	if ((errno = posix_fallocate(fd, 0, FILE_SIZE)))
 		err(1, "allocating %s", tmp);
-	uint8_t *m = map_fd(fd);
+	uint8_t *m = map_fd(fd, FILE_SIZE);
 
 	memcpy(m, "BM", 2);
 	put32(m + 2, FILE_SIZE);
@@ -119,7 +132,7 @@ static uint8_t *open_canvas(const char *path)
 		err(1, "%s", path);
 	if (st.st_size != FILE_SIZE)
 		errx(1, "%s: not a canvas (wrong size)", path);
-	uint8_t *m = map_fd(fd);
+	uint8_t *m = map_fd(fd, FILE_SIZE);
 	close(fd);
 	if (memcmp(m, "BM", 2))
 		errx(1, "%s: not a canvas (bad magic)", path);
@@ -190,6 +203,23 @@ static void fill_record(struct record *r, uint32_t time, const uint8_t *src, con
 		r->pixel[i] = a[8 + i] << 4 | a[9 + i] >> 4;
 }
 
+struct owner {
+	uint32_t time;          /* as in the record; 0 if nobody is known */
+	uint8_t net[8];
+	uint8_t rgb[3];         /* differs from the canvas if that was since erased */
+	uint8_t unused;
+};
+
+static void set_owner(uint8_t *owners, const struct record *r)
+{
+	const uint8_t *p = r->pixel;
+	size_t x = p[0] << 4 | p[1] >> 4, y = (p[1] & 0x0f) << 8 | p[2];
+	struct owner o = { .time = r->time };
+	memcpy(o.net, r->net, sizeof o.net);
+	memcpy(o.rgb, p + 3, sizeof o.rgb);
+	memcpy(owners + OWNERS_OFF + (y * SIDE + x) * sizeof o, &o, sizeof o);
+}
+
 static int is_segment(const struct dirent *d)
 {
 	return !strncmp(d->d_name, "pixels-", 7);
@@ -214,6 +244,73 @@ static void prune_log(int dir)
 		free(names[i]);
 	}
 	free(names);
+}
+
+/* Replay whatever the logs have on this canvas. */
+static void replay_logs(uint8_t *owners, int dir, uint64_t created)
+{
+	struct dirent **names;
+	int n = scandirat(dir, ".", &names, is_segment, alphasort);
+	if (n < 0)
+		err(1, "listing logs");
+	for (int i = 0; i < n; i++) {           /* oldest first */
+		int fd = openat(dir, names[i]->d_name, O_RDONLY | O_CLOEXEC);
+		FILE *f = fd < 0 ? NULL : fdopen(fd, "r");
+		if (!f)
+			err(1, "%s", names[i]->d_name);
+		static struct record r[65536];
+		size_t got;
+		while ((got = fread(r, sizeof *r, 65536, f)))
+			for (size_t j = 0; j < got; j++)
+				if (r[j].time >= created / 1000000000)
+					set_owner(owners, &r[j]);
+		if (ferror(f))
+			err(1, "%s", names[i]->d_name);
+		fclose(f);
+		free(names[i]);
+	}
+	free(names);
+}
+
+static uint8_t *open_owners(const char *path, const uint8_t *canvas, int log_dir)
+{
+	uint64_t created;
+	memcpy(&created, canvas + CREATED_OFF, sizeof created);
+
+	struct stat st;
+	int fd = open(path, O_RDWR | O_CLOEXEC);
+	if (fd < 0 && errno != ENOENT)
+		err(1, "%s", path);
+	if (fd >= 0) {
+		if (fstat(fd, &st))
+			err(1, "%s", path);
+		if (st.st_size == (off_t)OWNERS_SIZE) {
+			uint8_t *m = map_fd(fd, OWNERS_SIZE);
+			if (!memcmp(m, &created, sizeof created)) {
+				close(fd);
+				return m;
+			}
+			munmap(m, OWNERS_SIZE);
+		}
+		close(fd);
+	}
+
+	warnx("building %s from the logs", path);
+	char tmp[4096];
+	if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp)
+		errx(1, "path too long");
+	fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
+	if (fd < 0)
+		err(1, "%s", tmp);
+	if ((errno = posix_fallocate(fd, 0, OWNERS_SIZE)))
+		err(1, "allocating %s", tmp);
+	uint8_t *m = map_fd(fd, OWNERS_SIZE);
+	memcpy(m, &created, sizeof created);
+	replay_logs(m, log_dir, created);
+	if (fsync(fd) || rename(tmp, path))
+		err(1, "%s", path);
+	close(fd);
+	return m;
 }
 
 /* Trouble with the log is no reason to stop drawing: complain, retry later. */
@@ -296,18 +393,147 @@ static int allow(const uint8_t *src, uint64_t now)
 	return 1;
 }
 
+static struct ban { uint8_t net[16]; int bits; } *bans;
+static size_t nbans;
+
+/* Returns 0, or -1 with the old bans still in place. */
+static int load_bans(const char *path)
+{
+	FILE *f = fopen(path, "re");
+	if (!f && errno != ENOENT) {
+		warn("%s", path);
+		return -1;
+	}
+	struct ban *list = NULL;
+	size_t n = 0;
+	char line[256];
+	while (f && fgets(line, sizeof line, f)) {
+		char net[64];
+		struct ban b;
+		if (sscanf(line, "%63[^/ \n]/%d", net, &b.bits) != 2 ||
+		    inet_pton(AF_INET6, net, b.net) != 1 ||
+		    b.bits < 8 || b.bits > 64 || b.bits % 8) {
+			warnx("%s: ignoring bad line: %s", path, line);
+			continue;
+		}
+		list = reallocarray(list, n + 1, sizeof *list);
+		if (!list)
+			err(1, "bans");
+		list[n++] = b;
+	}
+	int bad = f && ferror(f);
+	if (f)
+		fclose(f);
+	if (bad) {
+		warnx("%s: read error", path);
+		free(list);
+		return -1;
+	}
+	free(bans);
+	bans = list;
+	nbans = n;
+	return 0;
+}
+
+static int banned(const uint8_t *src)
+{
+	for (size_t i = 0; i < nbans; i++)
+		if (!memcmp(src, bans[i].net, bans[i].bits / 8))
+			return 1;
+	return 0;
+}
+
+/* Paint a rectangle white, optionally tiled with a small red "ADMIN REMOVED". */
+static void erase(uint8_t *canvas, int x0, int y0, int w, int h, int label)
+{
+	enum { TEXT_W = 65, TEXT_H = 5, TILE_W = TEXT_W + 7, TILE_H = TEXT_H + 4 };
+	static const char text[TEXT_H][TEXT_W + 1] = {
+		".##..###..#...#.###.#..#.....###..####.#...#..##..#...#.####.###.",
+		"#..#.#..#.##.##..#..##.#.....#..#.#....##.##.#..#.#...#.#....#..#",
+		"####.#..#.#.#.#..#..#.##.....###..###..#.#.#.#..#.#...#.###..#..#",
+		"#..#.#..#.#...#..#..#..#.....#.#..#....#...#.#..#..#.#..#....#..#",
+		"#..#.###..#...#.###.#..#.....#..#.####.#...#..##....#...####.###.",
+	};
+	static const uint8_t white[3] = { 255, 255, 255 }, red[3] = { 0, 0, 255 };
+
+	for (int y = 0; y < h; y++) {
+		/* 2 pixels of margin; every other line is shifted by half a tile */
+		int ty = (y + TILE_H - 2) % TILE_H;
+		int shift = (y + TILE_H - 2) / TILE_H % 2 ? TILE_W - 2 : TILE_W / 2 - 2;
+		uint8_t *p = canvas + PIXELS_OFF + ((y0 + y) * SIDE + x0) * 3;
+		for (int x = 0; x < w; x++, p += 3) {
+			int tx = (x + shift) % TILE_W;
+			int ink = label && ty < TEXT_H && tx < TEXT_W && text[ty][tx] == '#';
+			memcpy(p, ink ? red : white, 3);
+		}
+	}
+	__atomic_fetch_add((uint64_t *)(canvas + CHANGES_OFF), 1, __ATOMIC_RELEASE);
+}
+
+static int open_control(const char *path)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	if (strlen(path) >= sizeof a.sun_path)
+		errx(1, "path too long");
+	strcpy(a.sun_path, path);
+	int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (s < 0)
+		err(1, "control socket");
+	unlink(path);
+	umask(0177);                    /* only our own user may connect */
+	if (bind(s, (struct sockaddr *)&a, sizeof a))
+		err(1, "%s", path);
+	umask(022);
+	return s;
+}
+
+/*
+ * One command per datagram, answered with "ok" or "error":
+ *   bans                 read the ban list again
+ *   white X Y W H        paint a rectangle white
+ *   removed X Y W H      same, with text saying ADMIN REMOVED
+ */
+static void control(int s, uint8_t *canvas, const char *bans_path)
+{
+	char buf[128], verb[16];
+	struct sockaddr_un from;
+	socklen_t len = sizeof from;
+	ssize_t n = recvfrom(s, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &len);
+	if (n < 0)
+		return;
+	buf[n] = 0;
+
+	int x, y, w, h, ok = 0;
+	if (!strcmp(buf, "bans")) {
+		ok = !load_bans(bans_path);
+	} else if (sscanf(buf, "%15s %d %d %d %d", verb, &x, &y, &w, &h) == 5 &&
+		   (!strcmp(verb, "white") || !strcmp(verb, "removed")) &&
+		   x >= 0 && y >= 0 && w > 0 && h > 0 &&
+		   x < SIDE && y < SIDE && w <= SIDE - x && h <= SIDE - y) {
+		erase(canvas, x, y, w, h, verb[0] == 'r');
+		ok = 1;
+	}
+	warnx("admin: %s: %s", buf, ok ? "ok" : "error");
+	const char *reply = ok ? "ok" : "error";
+	sendto(s, reply, strlen(reply), 0, (struct sockaddr *)&from, len);
+}
+
 int main(int argc, char **argv)
 {
 	struct in6_addr prefix;
-	if (argc != 4 || inet_pton(AF_INET6, argv[2], &prefix) != 1)
-		errx(2, "usage: pingplaced CANVAS.bmp PREFIX LOG_DIR");
+	if (argc != 7 || inet_pton(AF_INET6, argv[2], &prefix) != 1)
+		errx(2, "usage: pingplaced CANVAS.bmp PREFIX LOG_DIR OWNERS BANS CONTROL");
 
 	uint8_t *canvas = open_canvas(argv[1]);
 	int log_dir = open(argv[3], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (log_dir < 0)
 		err(1, "%s", argv[3]);
+	uint8_t *owners = open_owners(argv[4], canvas, log_dir);
+	if (load_bans(argv[5]))
+		errx(1, "can't start without the ban list");
 	int s = open_socket();
 	drop_caps();
+	int ctl_sock = open_control(argv[6]);
 
 	static struct mmsghdr msgs[BATCH];
 	static struct sockaddr_in6 from[BATCH];
@@ -318,6 +544,20 @@ int main(int argc, char **argv)
 	static struct record records[BATCH];
 
 	for (;;) {
+		struct pollfd fds[] = {
+			{ .fd = s, .events = POLLIN },
+			{ .fd = ctl_sock, .events = POLLIN },
+		};
+		if (poll(fds, 2, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			err(1, "poll");
+		}
+		if (fds[1].revents)
+			control(ctl_sock, canvas, argv[5]);
+		if (!fds[0].revents)
+			continue;
+
 		for (int i = 0; i < BATCH; i++) {
 			msgs[i].msg_hdr = (struct msghdr){
 				.msg_name = &from[i],
@@ -326,9 +566,9 @@ int main(int argc, char **argv)
 				.msg_controllen = sizeof ctl[i].buf,
 			};
 		}
-		int n = recvmmsg(s, msgs, BATCH, MSG_WAITFORONE, NULL);
+		int n = recvmmsg(s, msgs, BATCH, MSG_DONTWAIT, NULL);
 		if (n < 0) {
-			if (errno == EINTR)
+			if (errno == EINTR || errno == EAGAIN)
 				continue;
 			err(1, "recvmmsg");
 		}
@@ -346,8 +586,12 @@ int main(int argc, char **argv)
 				continue;
 			if (!allow(from[i].sin6_addr.s6_addr, now))
 				continue;
-			if (draw(canvas, a))
-				fill_record(&records[changed++], wall, from[i].sin6_addr.s6_addr, a);
+			if (banned(from[i].sin6_addr.s6_addr))
+				continue;
+			if (draw(canvas, a)) {
+				fill_record(&records[changed], wall, from[i].sin6_addr.s6_addr, a);
+				set_owner(owners, &records[changed++]);
+			}
 		}
 		if (changed)
 			write_log(log_dir, records, changed * sizeof *records, wall);

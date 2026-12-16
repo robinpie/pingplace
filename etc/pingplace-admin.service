@@ -1,0 +1,24 @@
+[Unit]
+Description=pingplace: admin panel
+After=pingplaced.service
+
+[Service]
+ExecStart=/usr/local/lib/pingplace/pingplace-admin.py /var/lib/pingplace/canvas.bmp /var/lib/pingplace/owners.bin /var/lib/pingplace/bans.txt /run/pingplace/control /run/pingplace-admin/http
+Restart=always
+RestartSec=1
+
+User=pingplace
+# Only nginx may reach the socket, since it checks the password.
+Group=www-data
+ReadWritePaths=/var/lib/pingplace
+RuntimeDirectory=pingplace-admin
+RuntimeDirectoryMode=0750
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -12,7 +12,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 apt-get install -y --no-install-recommends \
-    gcc libc6-dev python3 python3-pil nginx certbot iproute2 zstd
+    gcc libc6-dev python3 python3-pil nginx certbot iproute2 zstd openssl
 
 # Programs and static files
 build=$(mktemp -d)
@@ -20,18 +20,31 @@ trap 'rm -rf "$build"' EXIT
 gcc -O2 -Wall -Wextra -o "$build/pingplaced" src/pingplaced.c
 install -d /usr/local/lib/pingplace /usr/local/share/pingplace/www
 install -m 755 "$build/pingplaced" src/pingplace-web.py src/pingplace-backup.sh \
-    src/pingplace-log.py /usr/local/lib/pingplace/
+    src/pingplace-log.py src/pingplace-admin.py /usr/local/lib/pingplace/
+install -m 644 src/admin.html /usr/local/lib/pingplace/
 install -m 644 www/* /usr/local/share/pingplace/www/
+
+# Password for /admin, kept out of the repository. Delete the file to change it.
+htpasswd=/etc/pingplace/admin.htpasswd
+if [ ! -s "$htpasswd" ]; then
+    read -rsp "Choose a password for /admin (the user is admin): " password
+    echo
+    [ -n "$password" ]
+    install -d "${htpasswd%/*}"
+    hash=$(openssl passwd -6 -stdin <<<"$password")
+    install -m 640 -g www-data /dev/null "$htpasswd"
+    echo "admin:$hash" >"$htpasswd"
+fi
 
 # Services
 install -D -m 644 etc/sysusers.conf /etc/sysusers.d/pingplace.conf
 systemd-sysusers /etc/sysusers.d/pingplace.conf
-install -m 644 etc/pingplaced.service etc/pingplace-web.service \
+install -m 644 etc/pingplaced.service etc/pingplace-web.service etc/pingplace-admin.service \
     etc/pingplace-backup.service etc/pingplace-backup.timer /etc/systemd/system/
 install -D -m 644 etc/nginx-restart.conf /etc/systemd/system/nginx.service.d/pingplace.conf
 systemctl daemon-reload
-systemctl enable pingplaced pingplace-web pingplace-backup.timer nginx
-systemctl restart pingplaced pingplace-web pingplace-backup.timer
+systemctl enable pingplaced pingplace-web pingplace-admin pingplace-backup.timer nginx
+systemctl restart pingplaced pingplace-web pingplace-admin pingplace-backup.timer
 
 # nginx: plain HTTP first, which is enough to get a certificate, then HTTPS
 install -d "$webroot"
