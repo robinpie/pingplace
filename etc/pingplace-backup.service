@@ -4,8 +4,7 @@ ConditionPathExists=/var/lib/pingplace/canvas.bmp
 
 [Service]
 Type=oneshot
-# The last argument is how many days of backups to keep.
-ExecStart=/usr/local/lib/pingplace/pingplace-backup.sh /var/lib/pingplace/canvas.bmp /var/lib/pingplace-backups 7
+ExecStart=/usr/local/lib/pingplace/pingplace-backup.sh /var/lib/pingplace/canvas.bmp /var/lib/pingplace-backups
 Nice=19
 
 User=pingplace

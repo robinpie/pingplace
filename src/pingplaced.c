@@ -11,8 +11,8 @@
  *
  * The kernel answers the pings; we only get a copy of each request through a
  * raw socket, and look at nothing but its addresses: the destination is the
- * pixel, the source /64 is what gets rate limited. Pings over the limit are
- * still answered, they just don't draw.
+ * pixel, the source /64 and /48 are what gets rate limited. Pings over either
+ * limit are still answered, they just don't draw.
  *
  * The canvas is an ordinary top-down 24 bit BMP, mmapped. Its pixel data
  * starts at 4096, and the gap after the headers holds two native-endian u64s:
@@ -64,11 +64,11 @@
 #define LOG_SEGMENT 1000000000ll /* bytes per file */
 #define LOG_RETRY 60            /* seconds to wait after an error */
 
-#define RATE 150                /* pings per second per source /64 */
-#define BURST RATE              /* how many may arrive at once after a pause */
-#define INTERVAL (1000000000ull / RATE)
-#define SLOT_BITS 20            /* 16 MiB of table */
-#define WAYS 8                  /* slots a given /64 may live in */
+/* Pings per second, and how many may arrive at once after a pause. */
+#define RATE_64 150             /* per source /64 */
+#define RATE_48 1000            /* per source /48, all its /64s together */
+#define SLOT_BITS 20            /* 16 MiB per table, one for each limit */
+#define WAYS 8                  /* slots a given network may live in */
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -363,14 +363,14 @@ static uint64_t now_ns(void)
 /*
  * Token bucket, stored as the time at which it will be full again. Once that
  * has passed, the slot says nothing a fresh one wouldn't, so it can be reused;
- * nothing needs expiring. If all the slots for a /64 are busy, the one closest
- * to full is sacrificed.
+ * nothing needs expiring. If all the slots for a network are busy, the one
+ * closest to full is sacrificed.
  */
-static int allow(const uint8_t *src, uint64_t now)
+struct slot { uint64_t net, full; };
+
+static int take(struct slot *slots, uint64_t net, uint64_t rate, uint64_t now)
 {
-	static struct { uint64_t net, full; } slots[1 << SLOT_BITS];
-	uint64_t net;
-	memcpy(&net, src, sizeof net);
+	uint64_t interval = 1000000000ull / rate;
 
 	uint64_t h = (net ^ net >> 32) * 0x9e3779b97f4a7c15ull;
 	size_t base = h >> (64 - SLOT_BITS) & ~(size_t)(WAYS - 1);
@@ -387,10 +387,20 @@ static int allow(const uint8_t *src, uint64_t now)
 		slots[pick].net = net;
 		slots[pick].full = now;
 	}
-	if (slots[pick].full - now > (BURST - 1) * INTERVAL)
+	if (slots[pick].full - now > (rate - 1) * interval)
 		return 0;
-	slots[pick].full += INTERVAL;
+	slots[pick].full += interval;
 	return 1;
+}
+
+/* The /64 goes first, so what it sends over its own limit doesn't eat into the /48's. */
+static int allow(const uint8_t *src, uint64_t now)
+{
+	static struct slot slots64[1 << SLOT_BITS], slots48[1 << SLOT_BITS];
+	uint64_t net64, net48 = 0;
+	memcpy(&net64, src, 8);
+	memcpy(&net48, src, 6);
+	return take(slots64, net64, RATE_64, now) && take(slots48, net48, RATE_48, now);
 }
 
 static struct ban { uint8_t net[16]; int bits; } *bans;
