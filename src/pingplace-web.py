@@ -1,26 +1,28 @@
 #!/usr/bin/python3
-"""Serve the canvas as WebP, re-encoding only when it has changed.
+"""Keep WebP copies of the canvas up to date, for nginx to serve.
 
-/canvas.webp is full size and lossless, /preview.webp half size and lossy.
+Every INTERVAL seconds, if the canvas has changed, writes to OUT_DIR:
+  preview.webp   half size and lossy
+  canvas.webp    full size and lossless
 
-usage: pingplace-web.py CANVAS.bmp PORT      (loopback only; nginx is in front)
+usage: pingplace-web.py CANVAS.bmp OUT_DIR
 
 See pingplaced.c for the canvas layout.
 """
-import io
-import mmap
+import os
 import struct
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import time
 
 from PIL import Image
 
 SIDE = 4096
 PIXELS_OFF = 4096
+FILE_SIZE = PIXELS_OFF + SIDE * SIDE * 3
 COUNTERS_OFF = 64
+INTERVAL = 10
 
-canvas_path = sys.argv[1]
+canvas_path, out_dir = sys.argv[1:]
 
 
 def encode_full(img, out):
@@ -32,67 +34,39 @@ def encode_preview(img, out):
     img.reduce(2).save(out, "WEBP", quality=80, method=0)
 
 
-class Rendition:
-    """One encoding of the canvas, cached until the canvas changes."""
-
-    def __init__(self, encode):
-        self.encode = encode
-        self.lock = threading.Lock()
-        self.cached = (None, b"")  # ((created, changes), webp)
-
-    def get(self):
-        with open(canvas_path, "rb") as f, \
-                mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            def version():
-                return struct.unpack_from("=QQ", m, COUNTERS_OFF)
-
-            wanted = version()
-            # Requests queue here while one encodes. Any encode that covers
-            # what was on the canvas when we arrived will do, so a crowd of
-            # viewers shares encodes even while the canvas keeps changing.
-            with self.lock:
-                if self.cached[0] is None or self.cached[0] < wanted:
-                    # Read the version before the pixels: a pixel landing
-                    # midway then just causes one more encode later.
-                    v = version()
-                    img = Image.frombytes("RGB", (SIDE, SIDE), m[PIXELS_OFF:], "raw", "BGR")
-                    out = io.BytesIO()
-                    self.encode(img, out)
-                    self.cached = (v, out.getvalue())
-                return self.cached
+def read_canvas(done):
+    """Return (version, image), or None if there is nothing new to encode."""
+    try:
+        with open(canvas_path, "rb") as f:
+            # Read the version before the pixels: a pixel landing midway then
+            # just causes one more encode later.
+            header = f.read(PIXELS_OFF)
+            if os.fstat(f.fileno()).st_size != FILE_SIZE:
+                return None  # still being created or restored
+            version = struct.unpack_from("=QQ", header, COUNTERS_OFF)
+            if version == done:
+                return None
+            pixels = f.read()
+    except FileNotFoundError:
+        return None
+    if len(pixels) != FILE_SIZE - PIXELS_OFF:
+        return None
+    return version, Image.frombytes("RGB", (SIDE, SIDE), pixels, "raw", "BGR")
 
 
-renditions = {
-    "/canvas.webp": Rendition(encode_full),
-    "/preview.webp": Rendition(encode_preview),
-}
+def publish(name, encode, img):
+    path = os.path.join(out_dir, name)
+    with open(path + ".tmp", "wb") as out:
+        encode(img, out)
+    os.replace(path + ".tmp", path)  # so nobody is served half a file
 
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        rendition = renditions.get(self.path.partition("?")[0])
-        if rendition is None:
-            return self.send_error(404)
-        try:
-            (created, changes), body = rendition.get()
-        except FileNotFoundError:
-            return self.send_error(503, "No canvas yet")
-        etag = f'"{created:x}-{changes:x}"'
-        fresh = self.headers.get("If-None-Match", "").removeprefix("W/") == etag
-        self.send_response(304 if fresh else 200)
-        self.send_header("ETag", etag)
-        self.send_header("Cache-Control", "no-cache")  # store, but revalidate
-        if not fresh:
-            self.send_header("Content-Type", "image/webp")
-            self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if not fresh and self.command != "HEAD":
-            self.wfile.write(body)
-
-    do_HEAD = do_GET
-
-    def log_message(self, *args):
-        pass  # nginx logs requests
-
-
-ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
+done = None
+while True:
+    started = time.monotonic()
+    if new := read_canvas(done):
+        version, img = new
+        publish("preview.webp", encode_preview, img)  # first, as it's quick
+        publish("canvas.webp", encode_full, img)
+        done = version
+    time.sleep(max(0, started + INTERVAL - time.monotonic()))

@@ -3,11 +3,14 @@ Description=pingplace: canvas to WebP encoder
 After=pingplaced.service
 
 [Service]
-ExecStart=/usr/local/lib/pingplace/pingplace-web.py /var/lib/pingplace/canvas.bmp 8064
+ExecStart=/usr/local/lib/pingplace/pingplace-web.py /var/lib/pingplace/canvas.bmp /run/pingplace-web
 Restart=always
 RestartSec=1
 
 User=pingplace
+RuntimeDirectory=pingplace-web
+# Keep serving the old images while restarting.
+RuntimeDirectoryPreserve=yes
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
