@@ -19,9 +19,10 @@
  * aren't in it, or all of them if it is missing, just share their /32's limit.
  *
  * The canvas is an ordinary top-down 24 bit BMP, mmapped. Its pixel data
- * starts at 4096, and the gap after the headers holds two native-endian u64s:
+ * starts at 4096, and the gap after the headers holds native-endian u64s:
  *   64: creation time in ns
  *   72: number of pixel changes so far (bumped after the pixel is written)
+ *   80: number of pings so far, including those that weren't allowed to draw
  *
  * Every pixel change is also logged, see struct record; pingplace-log.py
  * prints the logs. When they outgrow LOG_MAX, the oldest file is deleted.
@@ -59,6 +60,7 @@
 #define FILE_SIZE (PIXELS_OFF + SIDE * SIDE * 3)
 #define CREATED_OFF 64
 #define CHANGES_OFF 72
+#define PINGS_OFF 80
 #define BATCH 256
 
 #define OWNERS_OFF 4096         /* the canvas's creation time is at 0 */
@@ -666,7 +668,7 @@ int main(int argc, char **argv)
 		}
 		uint64_t now = now_ns();
 		time_t wall = time(NULL);
-		size_t changed = 0;
+		size_t changed = 0, pings = 0;
 		for (int i = 0; i < n; i++) {
 			struct cmsghdr *c = CMSG_FIRSTHDR(&msgs[i].msg_hdr);
 			if (!c || c->cmsg_level != IPPROTO_IPV6 || c->cmsg_type != IPV6_PKTINFO)
@@ -676,6 +678,7 @@ int main(int argc, char **argv)
 			const uint8_t *a = pi.ipi6_addr.s6_addr;
 			if (memcmp(a, prefix.s6_addr, 8) || (a[8] ^ prefix.s6_addr[8]) & 0xf0)
 				continue;
+			pings++;
 			/* Bans first, so the banned don't use up their neighbours' limits. */
 			if (banned(from[i].sin6_addr.s6_addr))
 				continue;
@@ -686,6 +689,7 @@ int main(int argc, char **argv)
 				set_owner(owners, &records[changed++]);
 			}
 		}
+		__atomic_fetch_add((uint64_t *)(canvas + PINGS_OFF), pings, __ATOMIC_RELAXED);
 		if (changed)
 			write_log(log_dir, records, changed * sizeof *records, wall);
 	}

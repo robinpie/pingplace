@@ -3,7 +3,7 @@
 A 4096×4096 canvas that anyone can draw on with ICMPv6 echo requests.
 Live at <https://pingplace.dreamstation.systems/>.
 
-Takes copies of echo requests from raw sockets and uses them to write pixels into a mmapped `bmp`. We then encode it as a `webp` really fast and cheap (a small lossy preview and the full lossless expansion) every 10 seconds, if anything changed, and nginx serves the files.
+Takes copies of echo requests from raw sockets and uses them to write pixels into a mmapped `bmp`. We then encode it as a `webp` really fast and cheap (a small lossy preview and the full lossless expansion) every 10 seconds, if anything changed, and nginx serves the files. A gnuplot of the pings per second over the last day is redrawn every minute.
 
 Each source /64 is limited to 150 pings per second, each /48 to 1000 in total, and each /32 to 10000. If several ASes share a /32, each gets its own 10000 there. The AS table comes from [iptoasn.com](https://iptoasn.com/) and is updated daily.
 
@@ -34,7 +34,7 @@ Log in at `/admin` to ban prefixes and remove pixels.
 
 ## Operating
 
-    journalctl -u pingplaced -u pingplace-web -u pingplace-admin -u pingplace-asn  # general logs
+    journalctl -u pingplaced -u pingplace-web -u pingplace-admin -u pingplace-asn -u pingplace-graph  # general logs
     cat /proc/net/raw6                             # last column: dropped pings
 
     sudo systemctl start pingplace-asn             # update the AS table now

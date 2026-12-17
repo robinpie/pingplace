@@ -1,0 +1,23 @@
+[Unit]
+Description=pingplace: pings per second graph
+After=pingplaced.service
+
+[Service]
+ExecStart=/usr/local/lib/pingplace/pingplace-graph.py /var/lib/pingplace/canvas.bmp /var/lib/pingplace/pings.txt /run/pingplace-graph/pings.png
+Restart=always
+RestartSec=1
+
+User=pingplace
+ReadWritePaths=/var/lib/pingplace
+RuntimeDirectory=pingplace-graph
+# Keep serving the old graph while restarting.
+RuntimeDirectoryPreserve=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
