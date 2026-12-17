@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pingplace</title>
-<meta name="description" content="Draw with ICMPv6 on a 4096x4096 canvas">
+<meta name="description" content="Draw with ICMPv6 on a 4096×4096 canvas">
 <link rel="canonical" href="https://pingplace.dreamstation.systems/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="pingplace">
-<meta property="og:description" content="Draw with ICMPv6 on a 4096x4096 canvas">
+<meta property="og:description" content="Draw with ICMPv6 on a 4096×4096 canvas">
 <meta property="og:url" content="https://pingplace.dreamstation.systems/">
 <meta property="og:locale" content="en_US">
 <meta property="og:image" content="https://pingplace.dreamstation.systems/preview.webp">
@@ -31,7 +31,7 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
   "@id": "https://pingplace.dreamstation.systems/#app",
   "name": "pingplace",
   "url": "https://pingplace.dreamstation.systems/",
-  "description": "Draw with ICMPv6 on a 4096x4096 canvas",
+  "description": "Draw with ICMPv6 on a 4096×4096 canvas",
   "inLanguage": "en",
   "applicationCategory": "EntertainmentApplication",
   "operatingSystem": "Any",
@@ -63,11 +63,11 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
 <body>
 <h1>pingplace</h1>
 <nav><a href="https://dreamstation.systems/personal/">Main site</a> ⁂ <a href="https://github.com/robinpie/pingplace">Code</a> ⁂ <a href="https://dreamstation.systems/personal/pingplace.html">Blog post</a></nav>
-<p>Draw with ICMPv6 on a 4096x4096 canvas</p>
+<p>Draw with ICMPv6 on a 4096×4096 canvas</p>
 <a href="/canvas.webp"><img src="/preview.webp" width="2048" height="2048" alt="The current canvas"></a>
-<p>(click to expand to full‐size lossless version, regenerated every 10 seconds</p>
+<p>(click to expand to full‐size lossless version, regenerated every 10 seconds)</p>
 
-<h2>New: <a href="https://discord.gg/3dmXH3cP2n">Join the Discord server</a>
+<h2>New: <a href="https://discord.gg/3dmXH3cP2n">Join the Discord server</a></h2>
 <h2>How to draw</h2>
 <p>Every possible pixel in every possible color has its own address. Ping it to set that pixel:</p>
 <pre>2620:c5:d000:a003:e<b class="x">XXX</b>:<b class="y">YYY</b><b class="c">R:RGGB:B</b>000</pre>
@@ -75,7 +75,7 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
 <li><b class="x">XXX</b>: horizontal distance from the left edge in hex</li>
 <li><b class="y">YYY</b>: vertical distance from the top edge in hex</li>
 <li><b class="c">RRGGBB</b>: color (hex triplet style)</li>
-<li>(the last three digits are currently ignored — feel free to <a href="mailto:robin@dreamstation.systems">email me a suggestion</a> on what to do with them)</li>
+<li>(the last three digits are currently ignored — feel free to <a href="mailto:robin@dreamstation.systems">email me a suggestion</a> on what to do with them)</li>
 </ul>
 <p>For example, to put an orange pixel in the middle:</p>
 <pre>ping -6 -c 1 2620:c5:d000:a003:e<b class="x">800</b>:<b class="y">800</b><b class="c">f:f880:0</b>000</pre>
@@ -103,10 +103,22 @@ b.x { color: #b00020; } b.y { color: #00539c; } b.c { color: #1b6e20; }
 }
 </script>
 <!--# endif -->
-<p>Each source /64 is allowed to draw up to 150 pixels per second, <br>
+<p>Each source /64 is allowed to draw up to 150 pixels per second, <br>
 edit: each source /48 up to 1,000/s,<br>
 edit: edit: and each (source /32, AS) pair up to 10,000/s (JESUS CHRIST PROJECT TAKOYAKI).<br>
-<strong>Botting and such is absolutely welcome and encouraged</strong> at about 100 pixels per second. Don’t draw egregiously offensive or illegal content, obviously.</p>
+<strong>Botting and such is absolutely welcome and encouraged</strong> at about 100 pixels per second. Don’t draw egregiously offensive or illegal content, obviously.</p>
+
+<h2>API</h2>
+<pre>GET <a href="/canvas.webp">/canvas.webp</a>
+GET <a href="/delta/latest.json">/delta/latest.json</a>
+GET /delta/EPOCH/1234.webp</pre>
+<p>To get an up‐to‐date canvas with minimal data usage, you can fetch <code>canvas.webp</code> once then just the deltas. A delta is a 4096×4096 WebP, with the changed pixels present and all others completely transparent. Simply “superimpose” it on your copy.</p>
+<ol>
+<li>Get <code>latest.json</code> and remember its <code>epoch</code> and <code>seq</code>.</li>
+<li><em>Then</em> get <code>canvas.webp</code>. It may be slightly newer than <code>seq</code>. That’s fine, the deltas still add up.</li>
+<li>Every <code>interval</code> seconds, get <code>latest.json</code> again, and apply every delta after your <code>seq</code> up to the new one, in order.</li>
+<li>If <code>epoch</code> changed, your <code>seq</code> is less than <code>oldest</code>, or a delta is a 404, start over from 1.</li>
+</ol>
 
 <h2>Why?</h2>
 <p>IPv6 is massive enough for silly experiments like this. This service is only using a sixteenth of a single /64, and there are quintillions of those.</p>
