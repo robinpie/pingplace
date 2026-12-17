@@ -62,6 +62,7 @@ get_cert() {
     [ -e "/etc/letsencrypt/live/$1/fullchain.pem" ] && return
     certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
         --webroot -w "$webroot" --cert-name "$1" -d "$1" \
+        --key-type ecdsa --elliptic-curve secp384r1 \
         --deploy-hook "systemctl reload nginx"
 }
 get_cert "$domain"
