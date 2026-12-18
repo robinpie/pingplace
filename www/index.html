@@ -120,8 +120,8 @@ GET /delta/EPOCH/1234.webp</pre>
 <li><em>Then</em> get <code>canvas.webp</code>. It may be slightly newer than <code>seq</code>. That’s fine, the deltas still add up.</li>
 <li>Every <code>interval</code> seconds, get <code>latest.json</code> again, and apply every delta after your <code>seq</code> up to the new one, in order.</li>
 <li>If <code>epoch</code> changed, your <code>seq</code> is less than <code>oldest</code>, or a delta is a 404, start over from 1.</li>
-<p>An archive of ten‐minutely backups of the entire canvas are available at <a href="/backups/">/backups/</a>.
 </ol>
+<p>An archive of ten‐minutely backups of the entire canvas are available at <a href="/backups/">/backups/</a>.</p>
 
 <h2>Why?</h2>
 <p>IPv6 is massive enough for silly experiments like this. This service is only using a sixteenth of a single /64, and there are quintillions of those.</p>

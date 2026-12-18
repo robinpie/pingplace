@@ -26,7 +26,7 @@ install -m 644 src/admin.html /usr/local/lib/pingplace/
 install -d /usr/local/lib/pingplace/censor
 install -m 755 censor/censor.py /usr/local/lib/pingplace/censor/
 install -m 644 censor/index.html /usr/local/lib/pingplace/censor/
-install -m 644 www/* /usr/local/share/pingplace/www/
+cp -r --remove-destination www/. /usr/local/share/pingplace/www/
 # Public, browsable backups (see the /backups/ location in nginx-https.conf).
 ln -sfn /var/lib/pingplace-backups /usr/local/share/pingplace/www/backups
 
