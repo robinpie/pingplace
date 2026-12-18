@@ -23,11 +23,14 @@ install -m 755 "$build/pingplaced" src/pingplace-web.py src/pingplace-backup.sh 
     src/pingplace-log.py src/pingplace-admin.py src/pingplace-asn.py \
     src/pingplace-graph.py /usr/local/lib/pingplace/
 install -m 644 src/admin.html /usr/local/lib/pingplace/
+install -d /usr/local/lib/pingplace/censor
+install -m 755 censor/censor.py /usr/local/lib/pingplace/censor/
+install -m 644 censor/index.html /usr/local/lib/pingplace/censor/
 install -m 644 www/* /usr/local/share/pingplace/www/
 # Public, browsable backups (see the /backups/ location in nginx-https.conf).
 ln -sfn /var/lib/pingplace-backups /usr/local/share/pingplace/www/backups
 
-# Password for /admin, kept out of the repository. Delete the file to change it.
+# Password for /admin and /censor/, kept out of the repository. Delete the file to change it.
 htpasswd=/etc/pingplace/admin.htpasswd
 if [ ! -s "$htpasswd" ]; then
     read -rsp "Choose a password for /admin (the user is admin): " password
@@ -42,15 +45,17 @@ fi
 # Services
 install -D -m 644 etc/sysusers.conf /etc/sysusers.d/pingplace.conf
 systemd-sysusers /etc/sysusers.d/pingplace.conf
+# pingplace-censor can't start without it, and may come before the first backup.
+install -d -o pingplace -g pingplace /var/lib/pingplace-backups
 install -m 644 etc/pingplaced.service etc/pingplace-web.service etc/pingplace-admin.service \
-    etc/pingplace-graph.service \
+    etc/pingplace-graph.service censor/pingplace-censor.service \
     etc/pingplace-backup.service etc/pingplace-backup.timer \
     etc/pingplace-asn.service etc/pingplace-asn.timer /etc/systemd/system/
 install -D -m 644 etc/nginx-restart.conf /etc/systemd/system/nginx.service.d/pingplace.conf
 systemctl daemon-reload
-systemctl enable pingplaced pingplace-web pingplace-admin pingplace-graph pingplace-backup.timer \
+systemctl enable pingplaced pingplace-web pingplace-admin pingplace-censor pingplace-graph pingplace-backup.timer \
     pingplace-asn.timer nginx
-systemctl restart pingplaced pingplace-web pingplace-admin pingplace-graph pingplace-backup.timer \
+systemctl restart pingplaced pingplace-web pingplace-admin pingplace-censor pingplace-graph pingplace-backup.timer \
     pingplace-asn.timer
 # Not worth failing over: without it, whole /32s are limited. The timer retries.
 systemctl start pingplace-asn || echo "Couldn't update the AS table, continuing" >&2

@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pingplace backup censor</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) 24rem; font: 1rem/1.5 sans-serif; }
+#view { width: 100%; height: 100%; background: #888; touch-action: none; cursor: crosshair; }
+#view.pan { cursor: grab; }
+aside { grid-area: 1 / 2 / 3; padding: 1rem; overflow-y: auto; border-left: 1px solid #888; }
+footer { padding: .5rem 1rem; border-top: 1px solid #888; }
+#slider { width: 100%; margin: 0; }
+#time { font-weight: bold; font-variant-numeric: tabular-nums; }
+h1 { font-size: 1.25rem; margin: 0; } h2 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+p { margin: .25rem 0; } ul { margin: 0; padding: 0; list-style: none; }
+button, input { font: inherit; }
+#blocks li { margin: .5rem 0; padding: .5rem; border: 1px solid #888; }
+#blocks li.selected { border-color: #f0f; box-shadow: 0 0 0 1px #f0f; }
+#blocks input { width: 4.2rem; }
+#blocks .when { font-variant-numeric: tabular-nums; }
+#status { min-height: 1.5em; overflow-wrap: anywhere; white-space: pre-line; } #status.error { color: #b00020; }
+progress { width: 100%; }
+.hint { color: #555; font-size: .875rem; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<footer>
+<input id="slider" type="range" min="0" max="0" value="0" aria-label="Backup">
+<span id="time"></span> <span id="position"></span>
+<span id="steps"></span>
+<span id="hover" class="hint"></span>
+</footer>
+<aside>
+<h1>pingplace backup censor</h1>
+<p id="status" role="status"></p>
+
+<h2>Mouse</h2>
+<p><label><input type="radio" name="tool" value="draw" checked> Draw block</label>
+<label><input type="radio" name="tool" value="pan"> Pan</label></p>
+<p class="hint">Scroll to zoom. Shift+drag always pans. ← and → step through the backups. All times are UTC.</p>
+
+<h2>Blocks</h2>
+<p class="hint">A new block covers only the backup you drew it on. Go to the first and last backup it should cover, and set them as its start and end.</p>
+<ul id="blocks"></ul>
+
+<h2>Censor</h2>
+<p><label>Colour <input type="color" id="color" value="#000000"></label>
+<label><input type="checkbox" id="preview" checked> Preview</label></p>
+<p><button id="apply" disabled>Censor…</button> <button id="cancel" hidden>Stop</button></p>
+<progress id="progress" hidden></progress>
+<p class="hint">This replaces the backups and can’t be undone. The live canvas isn’t touched.</p>
+</aside>
+<script>
+"use strict";
+const SIDE = 4096;
+const $ = id => document.getElementById(id);
+const view = $("view"), ctx = view.getContext("2d");
+
+let names = [];                 // of all backups, oldest first
+let current = null;             // name of the one on screen
+let busy = false;
+let shot = null;                // what we have of it: {image, name, x, y, w, h}
+let scale = 0, ox = 0, oy = 0;  // screen = canvas * scale + offset, in CSS pixels
+let blocks = [];                // {x, y, w, h, from, to}; the last two are names
+let selected = null;            // one of the blocks
+let drawing = null;             // rectangle being drawn
+
+const tool = () => document.querySelector("[name=tool]:checked").value;
+
+function status(text, error = false) {
+  $("status").textContent = text;
+  $("status").className = error ? "error" : "";
+}
+
+// Run something async, showing what went wrong if it does.
+const attempt = f => async (...args) => {
+  try { await f(...args); } catch (e) { status(e.message, true); }
+};
+
+async function request(path, body) {
+  const r = await fetch(path, body && {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    const { error } = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+    throw new Error(error);
+  }
+  return r;
+}
+const api = async (path, body) => (await request(path, body)).json();
+
+function el(tag, text, props = {}) {
+  return Object.assign(document.createElement(tag), { textContent: text, ...props });
+}
+
+// canvas-20261215T235216Z.bmp.zst
+function date(name) {
+  const [, y, mo, d, h, mi, s] = name.match(/(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z/);
+  return new Date(`${y}-${mo}-${d}T${h}:${mi}:${s}Z`);
+}
+const when = name => date(name).toISOString().replace("T", " ").slice(0, 19);
+
+// --- the view ---
+
+let queued = false;
+function redraw() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    const d = devicePixelRatio;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, view.width, view.height);
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    if (shot) {
+      ctx.imageSmoothingEnabled = scale * d < 1;
+      ctx.drawImage(shot.image, shot.x * scale + ox, shot.y * scale + oy, shot.w * scale, shot.h * scale);
+    }
+    // By what is on screen, which may lag behind the slider.
+    const name = shot?.name;
+    for (const b of blocks) {
+      const active = b.from <= name && name <= b.to;
+      if (active && $("preview").checked) {
+        ctx.fillStyle = $("color").value;
+        ctx.fillRect(b.x * scale + ox, b.y * scale + oy, b.w * scale, b.h * scale);
+      }
+      ctx.setLineDash(active ? [] : [4, 4]);
+      outline(b, b === selected ? "#f0f" : "#0bf");
+    }
+    ctx.setLineDash([]);
+    if (drawing) outline(drawing, "#f0f");
+  });
+}
+
+function outline({ x, y, w, h }, color) {
+  for (const [grow, c] of [[1, "#000"], [2, "#fff"], [3, color]]) {
+    ctx.strokeStyle = c;
+    ctx.strokeRect(x * scale + ox - grow + .5, y * scale + oy - grow + .5,
+                   w * scale + 2 * grow - 1, h * scale + 2 * grow - 1);
+  }
+}
+
+// Get the visible part of the current backup. One request at a time: while
+// dragging the slider, whatever was skipped over meanwhile is never asked for.
+let fetching = false, stale = false;
+async function refresh() {
+  redraw();
+  stale = true;
+  if (fetching) return;
+  fetching = true;
+  try {
+    while (stale) {
+      stale = false;
+      if (!current || !scale) break;
+      const x = Math.max(0, Math.floor(-ox / scale)), y = Math.max(0, Math.floor(-oy / scale));
+      const w = Math.min(SIDE, Math.ceil((view.clientWidth - ox) / scale)) - x;
+      const h = Math.min(SIDE, Math.ceil((view.clientHeight - oy) / scale)) - y;
+      if (w <= 0 || h <= 0) break;
+      const area = { name: current, x, y, w, h };
+      const width = Math.ceil(w * scale * devicePixelRatio);
+      const r = await request("view?" + new URLSearchParams({ ...area, width }));
+      const image = await createImageBitmap(await r.blob());
+      shot?.image.close();
+      shot = { image, ...area };
+      redraw();
+    }
+  } catch (e) {
+    // Don't leave another backup on screen under this one's name.
+    shot?.image.close();
+    shot = null;
+    redraw();
+    status(e.message, true);
+  } finally {
+    fetching = false;
+  }
+}
+
+new ResizeObserver(() => {
+  view.width = view.clientWidth * devicePixelRatio;
+  view.height = view.clientHeight * devicePixelRatio;
+  if (!scale) {
+    scale = Math.min(view.clientWidth, view.clientHeight) / SIDE;
+    ox = (view.clientWidth - SIDE * scale) / 2;
+    oy = (view.clientHeight - SIDE * scale) / 2;
+  }
+  refresh();
+}).observe(view);
+
+view.addEventListener("wheel", e => {
+  e.preventDefault();
+  const next = Math.min(64, Math.max(.05, scale * Math.exp(-e.deltaY * (e.deltaMode ? .05 : .002))));
+  ox = e.offsetX - (e.offsetX - ox) * next / scale;
+  oy = e.offsetY - (e.offsetY - oy) * next / scale;
+  scale = next;
+  refresh();
+}, { passive: false });
+
+const toCanvas = e => ({ x: Math.floor((e.offsetX - ox) / scale), y: Math.floor((e.offsetY - oy) / scale) });
+const clamp = v => Math.min(SIDE - 1, Math.max(0, v));
+
+function rectBetween(a, b) {
+  const x = clamp(Math.min(a.x, b.x)), y = clamp(Math.min(a.y, b.y));
+  return { x, y, w: clamp(Math.max(a.x, b.x)) - x + 1, h: clamp(Math.max(a.y, b.y)) - y + 1 };
+}
+
+let drag = null;  // {start} when drawing, {x, y} when panning
+view.onpointerdown = e => {
+  if (drag || e.button > 1) return;
+  e.preventDefault();
+  view.setPointerCapture(e.pointerId);
+  if (tool() === "pan" || e.shiftKey || e.button === 1) {
+    drag = { x: e.offsetX, y: e.offsetY };
+  } else if (current && !busy) {
+    drag = { start: toCanvas(e) };
+  }
+};
+view.onpointermove = e => {
+  const at = toCanvas(e);
+  $("hover").textContent = `${clamp(at.x)}, ${clamp(at.y)}`;
+  if (drag?.start) {
+    drawing = rectBetween(drag.start, at);
+    redraw();
+  } else if (drag) {
+    ox += e.offsetX - drag.x;
+    oy += e.offsetY - drag.y;
+    drag = { x: e.offsetX, y: e.offsetY };
+    refresh();
+  }
+};
+view.onpointerup = () => {
+  // A plain click doesn't make a block.
+  if (drawing && current) {
+    selected = { ...drawing, from: current, to: current };
+    blocks.push(selected);
+    showBlocks();
+  }
+  drag = drawing = null;
+  redraw();
+};
+view.onpointercancel = () => { drag = drawing = null; redraw(); };
+
+// --- going through the history ---
+
+function go(name) {
+  if (!name) return;
+  current = name;
+  const i = names.indexOf(name);
+  $("slider").value = i;
+  $("time").textContent = when(name);
+  $("position").textContent = `(${i + 1} of ${names.length})`;
+  refresh();
+}
+$("slider").oninput = () => go(names[$("slider").value]);
+
+function step(minutes) {
+  if (!current) return;
+  const i = names.indexOf(current), last = names.length - 1;
+  if (Math.abs(minutes) === 1) return go(names[Math.min(last, Math.max(0, i + minutes))]);
+  // Whichever is closest to that long ago, as there may be gaps.
+  const target = date(current).getTime() + minutes * 60000;
+  const distance = n => Math.abs(date(n) - target);
+  go(names.reduce((best, n) => distance(n) < distance(best) ? n : best));
+}
+for (const [label, minutes, title] of [
+  ["−1 d", -1440], ["−1 h", -60], ["◀", -1, "Previous backup"],
+  ["▶", 1, "Next backup"], ["+1 h", 60], ["+1 d", 1440]]) {
+  $("steps").append(el("button", label, { title: title || "", onclick: () => step(minutes) }), " ");
+}
+addEventListener("keydown", e => {
+  if (e.target.matches("input:not([type=checkbox])") || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === "ArrowRight") step(1);
+  else return;
+  e.preventDefault();
+});
+
+// Go to the closest backup where the block looks different from now.
+const findChange = attempt(async (block, backwards) => {
+  const base = current, { x, y, w, h } = block;
+  let start = base;
+  while (start) {
+    status(`Looking for a change… ${when(start)}`);
+    const r = await api("change?" + new URLSearchParams(
+      { x, y, w, h, base, start, backwards: backwards ? 1 : 0 }));
+    if (current !== base) return status("");  // they moved on
+    if (r.found) { status(""); return go(r.found); }
+    start = r.resume;
+  }
+  status(`The block never changes ${backwards ? "before" : "after"} this.`);
+});
+
+// --- blocks ---
+
+function showBlocks() {
+  sessionStorage.blocks = JSON.stringify(blocks);
+  $("blocks").replaceChildren(...blocks.map(b => {
+    const li = el("li", "", { className: b === selected ? "selected" : "" });
+    li.onpointerdown = () => {
+      if (selected === b) return;
+      selected = b;
+      [...$("blocks").children].forEach((c, i) => c.classList.toggle("selected", blocks[i] === b));
+      redraw();
+    };
+    const size = el("p", "");
+    for (const [key, label] of [["x", "X"], ["y", "Y"], ["w", "Width"], ["h", "Height"]]) {
+      const input = el("input", "", {
+        type: "number", min: key === "x" || key === "y" ? 0 : 1, max: SIDE, value: b[key], disabled: busy });
+      input.onchange = () => {
+        const next = { ...b, [key]: Math.round(input.valueAsNumber) };
+        const ok = next.x >= 0 && next.y >= 0 && next.w > 0 && next.h > 0 &&
+          next.x + next.w <= SIDE && next.y + next.h <= SIDE;  // false for NaN too
+        if (ok) b[key] = next[key];
+        input.value = b[key];
+        sessionStorage.blocks = JSON.stringify(blocks);
+        redraw();
+      };
+      const l = el("label", label + " ");
+      l.append(input);
+      size.append(l, " ");
+    }
+    li.append(size);
+    for (const [key, label] of [["from", "Start"], ["to", "End"]]) {
+      const p = el("p", label + " ");
+      p.append(el("span", when(b[key]), { className: "when" }), " ",
+        el("button", "Set", { title: "Use the backup on screen", disabled: busy, onclick: () => {
+          b[key] = current;
+          // Moving one end past the other takes that along.
+          if (b.from > b.to) b.from = b.to = current;
+          showBlocks();
+        } }), " ",
+        el("button", "Go", { title: "Show this backup", onclick: () => go(b[key]) }));
+      li.append(p);
+    }
+    const count = names.filter(n => b.from <= n && n <= b.to).length;
+    li.append(el("p", `${count} backup${count === 1 ? "" : "s"}`));
+    const buttons = el("p", "");
+    buttons.append(
+      el("button", "◀ Change", { title: "Go back to where this block looked different", onclick: () => findChange(b, true) }), " ",
+      el("button", "Change ▶", { title: "Go forward to where this block looks different", onclick: () => findChange(b, false) }), " ",
+      el("button", "Remove", { disabled: busy, onclick: () => {
+        blocks = blocks.filter(other => other !== b);
+        showBlocks();
+      } }));
+    li.append(buttons);
+    return li;
+  }));
+  if (!blocks.length) $("blocks").append(el("li", "Drag over an area to add one."));
+  $("apply").disabled = busy || !blocks.length;
+  $("color").disabled = busy;
+  redraw();
+}
+$("preview").onchange = $("color").oninput = redraw;
+
+// --- censoring ---
+
+$("apply").onclick = attempt(async () => {
+  const count = names.filter(n => blocks.some(b => b.from <= n && n <= b.to)).length;
+  if (!confirm(`Permanently paint over ${blocks.length} block(s) in ${count} backup(s)? This can't be undone.`)) return;
+  watch(await api("censor", { blocks, color: $("color").value }));
+});
+$("cancel").onclick = attempt(async () => {
+  $("cancel").disabled = true;
+  await api("cancel", {});
+});
+
+const watch = attempt(async job => {
+  busy = true;
+  $("cancel").hidden = $("progress").hidden = false;
+  $("cancel").disabled = job.cancelled;
+  showBlocks();
+  try {
+    while (job.running) {
+      const done = job.changed + job.unchanged + job.failed.length;
+      $("progress").max = job.total;
+      $("progress").value = done;
+      status(`${job.cancelled ? "Stopping" : "Censoring"}… ${done} of ${job.total}`);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      ({ job } = await load());
+    }
+  } finally {
+    busy = false;
+    $("cancel").hidden = $("progress").hidden = true;
+    showBlocks();
+  }
+  const left = job.total - job.changed - job.unchanged - job.failed.length;
+  let text = `${job.changed} censored, ${job.unchanged} already were.`;
+  if (left) text += ` Stopped with ${left} to go.`;
+  if (job.failed.length) text += ` ${job.failed.length} failed and were left alone:\n${job.failed.join("\n")}`;
+  // The blocks stay listed, to check the result or to retry.
+  if (!left && !job.failed.length) $("preview").checked = false;
+  status(text, left > 0 || job.failed.length > 0);
+  refresh();
+});
+
+// --- start ---
+
+async function load() {
+  const r = await api("backups");
+  names = r.backups;
+  $("slider").max = Math.max(0, names.length - 1);
+  if (current) {  // there may be new ones after it
+    $("slider").value = names.indexOf(current);
+    $("position").textContent = `(${names.indexOf(current) + 1} of ${names.length})`;
+  }
+  return r;
+}
+for (const input of document.querySelectorAll("[name=tool]")) {
+  input.onchange = () => view.classList.toggle("pan", tool() === "pan");
+}
+// Firefox restores form controls on reload.
+document.querySelector("[name=tool][value=draw]").checked = true;
+$("preview").checked = true;
+attempt(async () => {
+  const { job } = await load();
+  blocks = JSON.parse(sessionStorage.blocks || "[]");
+  showBlocks();
+  if (!names.length) return status("There are no backups.");
+  go(names.at(-1));
+  if (job?.running) watch(job);
+})();
+// Notice new backups.
+setInterval(() => {
+  if (busy || $("blocks").contains(document.activeElement)) return;  // don't interrupt typing
+  load().then(showBlocks, () => {});
+}, 60000);
+</script>
+</body>
+</html>

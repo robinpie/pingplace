@@ -34,9 +34,11 @@ The first run asks for a password for the admin panel. To change it, `sudo rm /e
 
 Log in at `/admin` to ban prefixes and remove pixels.
 
+To censor the backups too, log in at `/censor/` with the same password.
+
 ## Operating
 
-    journalctl -u pingplaced -u pingplace-web -u pingplace-admin -u pingplace-asn -u pingplace-graph  # general logs
+    journalctl -u pingplaced -u pingplace-web -u pingplace-admin -u pingplace-censor -u pingplace-asn -u pingplace-graph  # general logs
     cat /proc/net/raw6                             # last column: dropped pings
 
     sudo systemctl start pingplace-asn             # update the AS table now
