@@ -24,6 +24,8 @@ install -m 755 "$build/pingplaced" src/pingplace-web.py src/pingplace-backup.sh 
     src/pingplace-graph.py /usr/local/lib/pingplace/
 install -m 644 src/admin.html /usr/local/lib/pingplace/
 install -m 644 www/* /usr/local/share/pingplace/www/
+# Public, browsable backups (see the /backups/ location in nginx-https.conf).
+ln -sfn /var/lib/pingplace-backups /usr/local/share/pingplace/www/backups
 
 # Password for /admin, kept out of the repository. Delete the file to change it.
 htpasswd=/etc/pingplace/admin.htpasswd

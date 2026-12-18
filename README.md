@@ -20,6 +20,8 @@ To get an up‐to‐date canvas with minimal data usage, you can fetch `canvas.w
 3. Every `interval` seconds, get `latest.json` again, and apply every delta after your `seq` up to the new one, in order.
 4. If `epoch` changed, your `seq` is less than `oldest`, or a delta is a 404, start over from 1.
 
+Every backup of the canvas (one per 10 minutes, zstd‐compressed BMPs) is listed at `/backups/`.
+
 ## Deploying
 
 `./setup.sh`
