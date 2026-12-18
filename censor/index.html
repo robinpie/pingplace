@@ -128,7 +128,9 @@ function redraw() {
       const active = b.from <= name && name <= b.to;
       if (active && $("preview").checked) {
         ctx.fillStyle = $("color").value;
+        ctx.globalAlpha = .5;  // to see what will be covered
         ctx.fillRect(b.x * scale + ox, b.y * scale + oy, b.w * scale, b.h * scale);
+        ctx.globalAlpha = 1;
       }
       ctx.setLineDash(active ? [] : [4, 4]);
       outline(b, b === selected ? "#f0f" : "#0bf");
